@@ -1,0 +1,46 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "win-input-simulator"
+version = "0.1.0"
+description = "Windows mouse/keyboard input simulator, script recorder, workflow orchestrator, AI-friendly CLI and PySide6 GUI"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pydantic>=2.8,<3.0",
+    "typer>=0.12,<1.0",
+    "PyYAML>=6.0,<7.0",
+    "croniter>=2.0,<7.0",
+]
+
+[project.optional-dependencies]
+gui = [
+    "PySide6>=6.7",
+]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+    "PySide6>=6.7",
+]
+
+[project.scripts]
+win-sim = "win_input_sim.cli.main:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/win_input_sim"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-q"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["B008"]

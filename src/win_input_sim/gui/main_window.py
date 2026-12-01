@@ -1,0 +1,612 @@
+from __future__ import annotations
+
+import sys
+from datetime import datetime
+from pathlib import Path
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QFileDialog,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMainWindow,
+    QMenu,
+    QMessageBox,
+    QPlainTextEdit,
+    QPushButton,
+    QSplitter,
+    QTabWidget,
+    QToolBar,
+    QVBoxLayout,
+    QWidget,
+)
+
+from win_input_sim.backends.base import InputBackend
+from win_input_sim.backends.factory import create_backend
+from win_input_sim.backends.win32.hook_recorder import Win32HookRecorder
+from win_input_sim.backends.win32.hotkey import GlobalHotkeyManager
+from win_input_sim.backends.win32.uac import get_admin_status
+from win_input_sim.core.config import AppConfig, load_app_config
+from win_input_sim.core.models import (
+    ClickStep,
+    CoordSpace,
+    DelayDistribution,
+    InputMode,
+    IntervalClickStep,
+    MouseButton,
+    MoveKind,
+    MoveProfile,
+    Point,
+    RawInputEvent,
+    Step,
+    TypeTextStep,
+    WaitStep,
+    WaitWindowStep,
+    WindowInfo,
+    Workflow,
+)
+from win_input_sim.gui.widgets.property_panel import PropertyPanel
+from win_input_sim.gui.widgets.recorder_bar import (
+    MiniRecorderBar,
+    RecordingOptionsDialog,
+    RecordingPreviewDialog,
+)
+from win_input_sim.gui.widgets.schedule_panel import SchedulePanel
+from win_input_sim.gui.widgets.settings_panel import SettingsPanel
+from win_input_sim.gui.widgets.step_editor import StepEditorWidget
+from win_input_sim.gui.widgets.window_picker import WindowPickerDialog
+from win_input_sim.gui.workers import WorkflowRunWorker
+from win_input_sim.orchestrator.engine import EngineEvent, ExecutionResult, WorkflowEngine
+from win_input_sim.orchestrator.scheduler import WorkflowScheduler
+from win_input_sim.orchestrator.serializer import load_workflow, save_workflow
+from win_input_sim.recorder.base import MockRecorderBackend, RecorderBackend
+from win_input_sim.recorder.codegen import PythonScriptGenerator
+from win_input_sim.recorder.session import RecorderSession
+
+
+class MainWindow(QMainWindow):
+    """Primary PySide6 desktop workbench for win-input-simulator."""
+
+    _hotkey_emergency_sig = Signal()
+    _hotkey_record_toggle_sig = Signal()
+
+    def __init__(
+        self,
+        *,
+        dry_run: bool = False,
+        config_path: Path | None = None,
+        initial_workflow_path: Path | None = None,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("win-input-simulator (win-sim) - 键鼠模拟、录制与流程编排")
+        self.resize(1180, 780)
+
+        self.dry_run = dry_run or (sys.platform != "win32")
+        self.config_path = config_path
+        self.config: AppConfig = load_app_config(config_path)
+        self.probe_backend: InputBackend = create_backend(
+            self.config.default_mode,
+            dry_run=self.dry_run,
+            fallback_dry_run_on_non_windows=True,
+        )
+
+        self.workflow: Workflow = (
+            load_workflow(initial_workflow_path)
+            if initial_workflow_path is not None and initial_workflow_path.exists()
+            else Workflow(
+                name="新建自动化流程",
+                default_backend=self.config.default_mode,
+                default_target=self.config.default_target,
+                delay_policy=self.config.delay_policy,
+                failsafe_config=self.config.failsafe_config,
+            )
+        )
+        self._current_file: Path | None = initial_workflow_path
+        self._run_worker: WorkflowRunWorker | None = None
+        self._rec_session: RecorderSession | None = None
+        self._mini_rec_bar: MiniRecorderBar | None = None
+
+        self.scheduler = WorkflowScheduler(
+            engine_factory=lambda: WorkflowEngine(
+                dry_run=self.dry_run,
+                fallback_target=self.config.default_target,
+            )
+        )
+        self.hotkey_manager = GlobalHotkeyManager()
+        self._hotkey_emergency_sig.connect(self.stop_workflow)
+        self._hotkey_record_toggle_sig.connect(self._toggle_recording_via_hotkey)
+
+        self._build_toolbar()
+        self._build_central_ui()
+        self._build_status_bar()
+        self._sync_config_to_ui(self.config)
+        self._register_global_hotkeys()
+
+    def _build_toolbar(self) -> None:
+        tb = QToolBar("主工具栏", self)
+        tb.setMovable(False)
+        self.addToolBar(tb)
+
+        self.new_btn = QPushButton("新建")
+        self.new_btn.clicked.connect(self._on_new_workflow)
+        tb.addWidget(self.new_btn)
+
+        self.template_btn = QPushButton("常用模板 ▾")
+        tpl_menu = QMenu(self)
+        tpl_menu.addAction(
+            "后台窗口间隔连点示例", lambda: self.load_preset_template("interval_click")
+        )
+        tpl_menu.addAction(
+            "类人轨迹点击 + 随机延时 + 文本输入",
+            lambda: self.load_preset_template("click_and_type"),
+        )
+        self.template_btn.setMenu(tpl_menu)
+        tb.addWidget(self.template_btn)
+
+        self.open_btn = QPushButton("打开方案")
+        self.open_btn.clicked.connect(self._on_open_workflow)
+        tb.addWidget(self.open_btn)
+
+        self.save_btn = QPushButton("保存方案")
+        self.save_btn.clicked.connect(self._on_save_workflow)
+        tb.addWidget(self.save_btn)
+
+        self.export_py_btn = QPushButton("导出 .py")
+        self.export_py_btn.clicked.connect(self._on_export_py)
+        tb.addWidget(self.export_py_btn)
+
+        tb.addSeparator()
+
+        self.run_btn = QPushButton("▶ 运行流程")
+        self.run_btn.setProperty("role", "success")
+        self.run_btn.clicked.connect(self.start_workflow)
+        tb.addWidget(self.run_btn)
+
+        self.pause_btn = QPushButton("⏸ 暂停")
+        self.pause_btn.setEnabled(False)
+        self.pause_btn.clicked.connect(self._on_pause_resume)
+        tb.addWidget(self.pause_btn)
+
+        self.stop_btn = QPushButton("■ 停止 / 急停")
+        self.stop_btn.setProperty("role", "danger")
+        self.stop_btn.setEnabled(False)
+        self.stop_btn.clicked.connect(self.stop_workflow)
+        tb.addWidget(self.stop_btn)
+
+        tb.addSeparator()
+
+        self.record_btn = QPushButton("● 录制脚本")
+        self.record_btn.setProperty("role", "primary")
+        self.record_btn.clicked.connect(self.start_recording_dialog)
+        tb.addWidget(self.record_btn)
+
+        self.picker_btn = QPushButton("⌖ 拾取窗口/坐标")
+        self.picker_btn.clicked.connect(self.open_window_picker)
+        tb.addWidget(self.picker_btn)
+
+        self.dry_run_chk = QCheckBox("演练模式 (Dry-Run)")
+        self.dry_run_chk.setChecked(self.dry_run)
+        self.dry_run_chk.toggled.connect(self._on_dry_run_toggled)
+        tb.addWidget(self.dry_run_chk)
+
+    def _build_central_ui(self) -> None:
+        container = QWidget(self)
+        self.setCentralWidget(container)
+        main_layout = QVBoxLayout(container)
+
+        outer_split = QSplitter(Qt.Orientation.Vertical)
+        main_layout.addWidget(outer_split, 1)
+
+        self.tabs = QTabWidget()
+        outer_split.addWidget(self.tabs)
+
+        # ---- Tab 1: Workflow Editor ----
+        wf_tab = QWidget()
+        wf_layout = QVBoxLayout(wf_tab)
+
+        wf_header = QHBoxLayout()
+        wf_header.addWidget(QLabel("流程名称:"))
+        self.wf_name_edit = QLineEdit(self.workflow.name)
+        self.wf_name_edit.textChanged.connect(self._on_wf_name_changed)
+        wf_header.addWidget(self.wf_name_edit, 1)
+
+        self.target_banner_lbl = QLabel("默认目标窗口：未绑定")
+        wf_header.addWidget(self.target_banner_lbl)
+
+        self.jump_settings_btn = QPushButton("去设置界面选择窗口")
+        self.jump_settings_btn.clicked.connect(lambda: self.tabs.setCurrentIndex(2))
+        wf_header.addWidget(self.jump_settings_btn)
+        wf_layout.addLayout(wf_header)
+
+        wf_split = QSplitter(Qt.Orientation.Horizontal)
+        self.step_editor = StepEditorWidget(self.workflow)
+        self.step_editor.step_selected.connect(self._on_step_selected)
+        self.step_editor.run_single_step_requested.connect(self._on_run_single_step)
+
+        self.property_panel = PropertyPanel()
+        self.property_panel.step_updated.connect(self._on_step_updated)
+        self.property_panel.pick_coord_requested.connect(self.open_window_picker)
+
+        wf_split.addWidget(self.step_editor)
+        wf_split.addWidget(self.property_panel)
+        wf_split.setSizes([560, 560])
+        wf_layout.addWidget(wf_split, 1)
+        self.tabs.addTab(wf_tab, "流程编排")
+
+        # ---- Tab 2: Scheduler ----
+        self.schedule_panel = SchedulePanel(self.scheduler, lambda: self.workflow)
+        self.schedule_panel.status_message.connect(self.log)
+        self.tabs.addTab(self.schedule_panel, "定时任务")
+
+        # ---- Tab 3: Settings & Target Window Selection ----
+        self.settings_panel = SettingsPanel(
+            self.probe_backend,
+            self.config,
+            config_path=self.config_path,
+        )
+        self.settings_panel.config_changed.connect(self._sync_config_to_ui)
+        self.settings_panel.pick_window_requested.connect(self.open_window_picker)
+        self.settings_panel.status_message.connect(self.log)
+        self.tabs.addTab(self.settings_panel, "设置与目标窗口")
+
+        # ---- Bottom Log Console ----
+        log_widget = QWidget()
+        log_layout = QVBoxLayout(log_widget)
+        log_layout.setContentsMargins(0, 4, 0, 0)
+        log_bar = QHBoxLayout()
+        log_bar.addWidget(QLabel("<b>实时执行日志</b>"))
+        log_bar.addStretch(1)
+        clear_btn = QPushButton("清空日志")
+        log_bar.addWidget(clear_btn)
+        log_layout.addLayout(log_bar)
+
+        self.log_console = QPlainTextEdit()
+        self.log_console.setReadOnly(True)
+        self.log_console.setMaximumBlockCount(1000)
+        clear_btn.clicked.connect(self.log_console.clear)
+        log_layout.addWidget(self.log_console)
+        outer_split.addWidget(log_widget)
+        outer_split.setSizes([580, 160])
+
+    def _build_status_bar(self) -> None:
+        sb = self.statusBar()
+        status = get_admin_status()
+        if status.is_admin:
+            perm_text = "权限：超级管理员"
+        elif status.platform == "win32":
+            perm_text = "权限：普通用户（如需控制提权窗口请在设置界面重启为管理员）"
+        else:
+            perm_text = f"环境：{status.platform}（Dry-Run 演练）"
+        self.perm_badge = QLabel(perm_text)
+        self.target_status_lbl = QLabel("目标窗口：未绑定")
+        sb.addPermanentWidget(self.target_status_lbl)
+        sb.addWidget(self.perm_badge)
+
+    def log(self, message: str) -> None:
+        ts = datetime.now().strftime("%H:%M:%S")
+        self.log_console.appendPlainText(f"[{ts}] {message}")
+
+    def _register_global_hotkeys(self) -> None:
+        self.hotkey_manager.stop()
+        try:
+            self.hotkey_manager.register(
+                "emergency_stop",
+                self.config.failsafe_config.emergency_hotkey,
+                self._hotkey_emergency_sig.emit,
+            )
+            self.hotkey_manager.register(
+                "record_toggle",
+                self.config.failsafe_config.record_toggle_hotkey,
+                self._hotkey_record_toggle_sig.emit,
+            )
+            res = self.hotkey_manager.start()
+            if sys.platform == "win32":
+                for name, (ok, err) in res.items():
+                    if not ok:
+                        self.log(f"[热键警告] {name}: {err}")
+        except Exception as exc:
+            self.log(f"[热键配置异常] {exc}")
+
+    def _sync_config_to_ui(self, config: AppConfig) -> None:
+        self.config = config
+        self.workflow.default_backend = config.default_mode
+        self.workflow.default_target = config.default_target
+        self.workflow.delay_policy = config.delay_policy
+        self.workflow.failsafe_config = config.failsafe_config
+
+        summary = (
+            config.default_target.summary()
+            if (config.default_target and not config.default_target.is_empty())
+            else "未绑定"
+        )
+        self.target_banner_lbl.setText(f"默认目标窗口：{summary}")
+        self.target_status_lbl.setText(f"目标窗口：{summary}")
+        self.property_panel.set_default_target_info(config.default_target)
+
+    def _on_dry_run_toggled(self, checked: bool) -> None:
+        self.dry_run = checked
+        self.log(f"已切换演练模式：{'开启 (Dry-Run)' if checked else '关闭 (真实输入)'}")
+
+    def _on_wf_name_changed(self, text: str) -> None:
+        self.workflow.name = text.strip() or "Untitled Workflow"
+
+    def _on_step_selected(self, row: int) -> None:
+        step = self.workflow.steps[row] if 0 <= row < len(self.workflow.steps) else None
+        self.property_panel.load_step(row, step)
+
+    def _on_step_updated(self, row: int, updated_step: Step) -> None:
+        if 0 <= row < len(self.workflow.steps):
+            self.workflow.steps[row] = updated_step
+            self.step_editor.refresh_list(select_row=row)
+
+    # -------------------- Workflow File Ops --------------------
+
+    def _on_new_workflow(self) -> None:
+        self.workflow = Workflow(
+            name="新建自动化流程",
+            default_backend=self.config.default_mode,
+            default_target=self.config.default_target,
+            delay_policy=self.config.delay_policy,
+            failsafe_config=self.config.failsafe_config,
+        )
+        self._current_file = None
+        self.wf_name_edit.setText(self.workflow.name)
+        self.step_editor.set_workflow(self.workflow)
+        self.log("已创建新流程")
+
+    def load_preset_template(self, preset: str) -> None:
+        if preset == "interval_click":
+            steps: list[Step] = [
+                WaitWindowStep(name="等待目标窗口就绪", timeout_ms=5000),
+                IntervalClickStep(
+                    name="窗口客户区间隔连点 10 次",
+                    pos=Point(x=120, y=80, space=CoordSpace.WINDOW_CLIENT),
+                    button=MouseButton.LEFT,
+                    interval_ms=500,
+                    jitter_ms=40,
+                    count=10,
+                    compensate_drift=True,
+                ),
+            ]
+            name = "后台窗口间隔连点模板"
+            mode = InputMode.WINDOW_MESSAGE
+        else:
+            steps = [
+                ClickStep(
+                    name="贝塞尔曲线移动到目标并点击",
+                    pos=Point(x=200, y=150, space=CoordSpace.WINDOW_CLIENT),
+                    move_profile=MoveProfile(kind=MoveKind.BEZIER, duration_ms=220, jitter_px=2),
+                ),
+                WaitStep(
+                    name="类人随机延时 100~300ms",
+                    kind="random",
+                    min_ms=100,
+                    max_ms=300,
+                    distribution=DelayDistribution.GAUSSIAN,
+                ),
+                TypeTextStep(name="输入中文测试文本", text="Hello WinSim 你好", interval_ms=25),
+            ]
+            name = "点击与文本输入模板"
+            mode = self.config.default_mode
+
+        self.workflow = Workflow(
+            name=name,
+            default_backend=mode,
+            default_target=self.config.default_target,
+            delay_policy=self.config.delay_policy,
+            failsafe_config=self.config.failsafe_config,
+            steps=steps,
+        )
+        self._current_file = None
+        self.wf_name_edit.setText(self.workflow.name)
+        self.step_editor.set_workflow(self.workflow)
+        self.tabs.setCurrentIndex(0)
+        self.log(f"已加载示例模板：{name}（共 {len(steps)} 步）")
+
+    def _on_open_workflow(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "打开编排方案", "", "Workflow (*.json *.yaml *.yml)"
+        )
+        if not path:
+            return
+        try:
+            self.workflow = load_workflow(path)
+            self._current_file = Path(path)
+            self.wf_name_edit.setText(self.workflow.name)
+            self.step_editor.set_workflow(self.workflow)
+            self.log(f"已加载方案：{path}（共 {len(self.workflow.steps)} 步）")
+        except Exception as exc:
+            QMessageBox.warning(self, "打开失败", str(exc))
+
+    def _on_save_workflow(self) -> None:
+        path = str(self._current_file) if self._current_file else ""
+        if not path:
+            path, _ = QFileDialog.getSaveFileName(
+                self, "保存编排方案", "workflow.json", "JSON (*.json);;YAML (*.yaml)"
+            )
+            if not path:
+                return
+        saved = save_workflow(self.workflow, path)
+        self._current_file = saved
+        self.log(f"已保存方案：{saved}")
+
+    def _on_export_py(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(
+            self, "导出独立 Python 脚本", "workflow_script.py", "Python (*.py)"
+        )
+        if not path:
+            return
+        code = PythonScriptGenerator().generate(self.workflow)
+        Path(path).write_text(code, encoding="utf-8")
+        self.log(f"已导出 Python 脚本：{path}")
+
+    # -------------------- Execution --------------------
+
+    def start_workflow(self, *, single_step: Step | None = None) -> None:
+        if self._run_worker is not None and self._run_worker.isRunning():
+            self.log("已有流程正在执行，请先停止。")
+            return
+        self.run_btn.setEnabled(False)
+        self.pause_btn.setEnabled(True)
+        self.pause_btn.setText("⏸ 暂停")
+        self.stop_btn.setEnabled(True)
+
+        self._run_worker = WorkflowRunWorker(
+            self.workflow.model_copy(deep=True),
+            dry_run=self.dry_run,
+            fallback_target=self.config.default_target,
+            single_step=single_step,
+            parent=self,
+        )
+        self._run_worker.event_emitted.connect(self._on_engine_event)
+        self._run_worker.finished_result.connect(self._on_run_finished)
+        self._run_worker.failed_error.connect(self._on_run_failed)
+        self._run_worker.start()
+
+    def _on_run_single_step(self, row: int) -> None:
+        if 0 <= row < len(self.workflow.steps):
+            self.start_workflow(single_step=self.workflow.steps[row])
+
+    def _on_pause_resume(self) -> None:
+        if self._run_worker is None or not self._run_worker.isRunning():
+            return
+        if self._run_worker.engine.control.is_paused:
+            self._run_worker.resume()
+            self.pause_btn.setText("⏸ 暂停")
+            self.log("流程已恢复")
+        else:
+            self._run_worker.pause()
+            self.pause_btn.setText("▶ 继续")
+            self.log("流程已暂停")
+
+    def stop_workflow(self) -> None:
+        if self._run_worker is not None and self._run_worker.isRunning():
+            self._run_worker.stop_execution("用户触发停止/急停")
+            self.log("已发送急停信号并清理已按下按键")
+
+    def _on_engine_event(self, ev: EngineEvent) -> None:
+        self.log(f"[{ev.kind}] {ev.message}")
+
+    def _on_run_finished(self, res: ExecutionResult) -> None:
+        self._reset_run_buttons()
+        self.log(
+            f"执行完成：status={res.status}, steps={res.steps_executed}, "
+            f"skipped={res.steps_skipped}, elapsed={res.elapsed_ms:.1f}ms"
+        )
+
+    def _on_run_failed(self, err: str) -> None:
+        self._reset_run_buttons()
+        self.log(f"执行中止/失败：{err}")
+
+    def _reset_run_buttons(self) -> None:
+        self.run_btn.setEnabled(True)
+        self.pause_btn.setEnabled(False)
+        self.pause_btn.setText("⏸ 暂停")
+        self.stop_btn.setEnabled(False)
+
+    # -------------------- Recording & Window Picker --------------------
+
+    def _toggle_recording_via_hotkey(self) -> None:
+        if self._rec_session is not None and self._rec_session.is_recording:
+            self.stop_recording()
+        else:
+            self.start_recording_dialog()
+
+    def start_recording_dialog(self) -> None:
+        dlg = RecordingOptionsDialog(
+            self.config.recording_options,
+            default_target=self.config.default_target,
+            parent=self,
+        )
+        if dlg.exec() != dlg.DialogCode.Accepted:
+            return
+        app_hwnd = int(self.winId()) if sys.platform == "win32" else None
+        opts = dlg.build_options(ignore_app_hwnd=app_hwnd)
+
+        window_origin: tuple[int, int] | None = None
+        if opts.target_window is not None and not opts.target_window.is_empty():
+            try:
+                info = self.probe_backend.resolve_window(opts.target_window)
+                window_origin = info.client_origin
+            except Exception as exc:
+                self.log(f"录制目标窗口解析失败，将改用屏幕坐标：{exc}")
+
+        rec_backend: RecorderBackend
+        if self.dry_run or sys.platform != "win32":
+            rec_backend = MockRecorderBackend(
+                scripted_events=[
+                    RawInputEvent(
+                        timestamp_ms=100, kind="mouse_down", x=220, y=260, button=MouseButton.LEFT
+                    ),
+                    RawInputEvent(
+                        timestamp_ms=140, kind="mouse_up", x=220, y=260, button=MouseButton.LEFT
+                    ),
+                    RawInputEvent(timestamp_ms=400, kind="key_down", key="enter"),
+                    RawInputEvent(timestamp_ms=440, kind="key_up", key="enter"),
+                ]
+            )
+        else:
+            rec_backend = Win32HookRecorder(record_keyboard=opts.record_keyboard)
+
+        self._rec_session = RecorderSession(
+            rec_backend,
+            options=opts,
+            failsafe=self.config.failsafe_config,
+            window_origin=window_origin,
+        )
+        try:
+            self._rec_session.start()
+        except Exception as exc:
+            QMessageBox.warning(self, "启动录制失败", str(exc))
+            self._rec_session = None
+            return
+
+        self.log("脚本录制已开始...")
+        self._mini_rec_bar = MiniRecorderBar(self._rec_session)
+        self._mini_rec_bar.stop_requested.connect(self.stop_recording)
+        self._mini_rec_bar.show()
+        if dlg.minimize_main_chk.isChecked():
+            self.showMinimized()
+
+    def stop_recording(self) -> None:
+        if self._rec_session is None:
+            return
+        result = self._rec_session.stop(workflow_name=self.workflow.name)
+        self._rec_session = None
+        if self._mini_rec_bar is not None:
+            self._mini_rec_bar.close()
+            self._mini_rec_bar = None
+        self.showNormal()
+        self.activateWindow()
+
+        preview = RecordingPreviewDialog(result.workflow, result.event_count, parent=self)
+        if preview.exec() == preview.DialogCode.Accepted:
+            self.workflow.steps.extend(preview.workflow.steps)
+            self.step_editor.refresh_list()
+            self.log(f"已插入录制步骤：{len(preview.workflow.steps)} 步")
+
+    def open_window_picker(self) -> None:
+        dlg = WindowPickerDialog(self.probe_backend, parent=self)
+        dlg.window_picked.connect(self._on_window_picked)
+        dlg.coord_picked.connect(self._on_coord_picked)
+        dlg.exec()
+
+    def _on_window_picked(self, win: WindowInfo) -> None:
+        self.settings_panel.select_window_info(win)
+        self.tabs.setCurrentIndex(2)
+        self.log(f"准星已回填目标窗口：{win.title or hex(win.hwnd)} ({win.process_name})")
+
+    def _on_coord_picked(self, x: int, y: int, space: CoordSpace) -> None:
+        self.property_panel.set_picked_point(x, y, space=space)
+        self.log(f"准星已回填坐标：({x}, {y}) [{space.value}]")
+
+    def closeEvent(self, event) -> None:
+        self.stop_workflow()
+        self.scheduler.stop()
+        self.hotkey_manager.stop()
+        if self._mini_rec_bar is not None:
+            self._mini_rec_bar.close()
+        super().closeEvent(event)

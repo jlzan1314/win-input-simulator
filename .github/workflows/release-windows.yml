@@ -1,0 +1,113 @@
+name: Build & Release Windows
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+    inputs:
+      require_admin:
+        description: "Embed requireAdministrator UAC manifest into win-sim-gui.exe"
+        type: boolean
+        default: false
+      release_tag:
+        description: "Optional tag name (e.g. v0.1.0) to publish a GitHub Release"
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  test-and-build-windows:
+    name: Test & Build Windows x64
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install dependencies and PyInstaller
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]" pyinstaller
+
+      - name: Lint with ruff
+        shell: pwsh
+        run: ruff check src tests scripts
+
+      - name: Run unit, CLI, Win32-mock, and offscreen GUI tests
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: pytest -v
+
+      - name: Determine release version
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = ""
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $tag = "${{ github.ref_name }}"
+          } elseif ("${{ inputs.release_tag }}" -ne "") {
+            $tag = "${{ inputs.release_tag }}"
+          }
+          if ($tag -ne "") {
+            $ver = $tag.TrimStart("v")
+          } else {
+            $ver = (python -c "import win_input_sim; print(win_input_sim.__version__)").Trim()
+          }
+          echo "version=$ver" >> $env:GITHUB_OUTPUT
+          echo "release_tag=$tag" >> $env:GITHUB_OUTPUT
+
+      - name: Build Windows executables and release zip
+        shell: pwsh
+        run: |
+          $buildArgs = @("-Version", "${{ steps.meta.outputs.version }}")
+          if ("${{ inputs.require_admin }}" -eq "true") {
+            $buildArgs += "-RequireAdmin"
+          }
+          .\scripts\build_windows.ps1 @buildArgs
+
+      - name: Smoke test built win-sim.exe CLI binary
+        shell: pwsh
+        run: |
+          .\dist\win-sim.exe version
+          .\dist\win-sim.exe schema | Out-Null
+          .\dist\win-sim.exe guide --format json | Out-Null
+          .\dist\win-sim.exe windows list --dry-run --json
+          .\dist\win-sim.exe mouse click --x 100 --y 100 --dry-run --json
+          .\dist\win-sim.exe wait --ms 50 --dry-run --json
+
+      - name: Upload Windows build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: win-input-simulator-v${{ steps.meta.outputs.version }}-windows-x64
+          path: |
+            dist/win-sim.exe
+            dist/win-sim-gui.exe
+            dist/win-input-simulator-*.zip
+            dist/SHA256SUMS.txt
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.release_tag != '' && github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.release_tag }}
+          name: "win-input-simulator ${{ steps.meta.outputs.release_tag }}"
+          generate_release_notes: true
+          files: |
+            dist/win-sim.exe
+            dist/win-sim-gui.exe
+            dist/win-input-simulator-*.zip
+            dist/SHA256SUMS.txt
