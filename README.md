@@ -40,6 +40,18 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 .venv/bin/win-sim gui --dry-run
 ```
 
+Windows 下直接通过源码运行（无需打包 `.exe`，推荐）：
+```bat
+:: 首次运行会自动创建 .venv 并安装 .[gui]，随后无控制台启动界面
+start.bat
+
+:: 排查启动异常时可带控制台运行
+start.bat --debug
+
+:: 更新依赖时强制重装
+start.bat --reinstall
+```
+
 Windows 下本地构建独立 `.exe`：
 ```powershell
 pip install pyinstaller

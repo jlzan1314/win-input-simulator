@@ -4,24 +4,28 @@ import sys
 import traceback
 from pathlib import Path
 
-from PySide6.QtWidgets import QApplication
+from win_input_sim.gui import preload_pyside6_msvc_runtime
 
-from win_input_sim.backends.win32.ctypes_defs import enable_per_monitor_dpi_awareness
-from win_input_sim.backends.win32.uac import (
+preload_pyside6_msvc_runtime()
+
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from win_input_sim.backends.win32.ctypes_defs import enable_per_monitor_dpi_awareness  # noqa: E402
+from win_input_sim.backends.win32.uac import (  # noqa: E402
     AdminStatus,
     get_admin_status,
     relaunch_as_admin,
 )
-from win_input_sim.core.config import (
+from win_input_sim.core.config import (  # noqa: E402
     AppConfig,
     get_default_config_path,
     load_app_config,
     save_app_config,
 )
-from win_input_sim.core.logging_utils import setup_logging
-from win_input_sim.gui.main_window import MainWindow
-from win_input_sim.gui.theme import FLUENT_LIGHT_QSS
-from win_input_sim.gui.widgets.admin_dialog import AdminElevationDialog
+from win_input_sim.core.logging_utils import setup_logging  # noqa: E402
+from win_input_sim.gui.main_window import MainWindow  # noqa: E402
+from win_input_sim.gui.theme import FLUENT_LIGHT_QSS  # noqa: E402
+from win_input_sim.gui.widgets.admin_dialog import AdminElevationDialog  # noqa: E402
 
 
 def _install_exception_hook() -> None:
