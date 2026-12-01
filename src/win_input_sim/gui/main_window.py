@@ -83,7 +83,7 @@ class MainWindow(QMainWindow):
         parent=None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle(f"win-input-simulator v{__version__} - 键鼠模拟、录制与流程编排")
+        self.setWindowTitle(f"点击器 v{__version__}")
         self.resize(1180, 780)
 
         self.dry_run = dry_run or (sys.platform != "win32")

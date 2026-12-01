@@ -354,8 +354,6 @@ def configure_user32(user32: ctypes.WinDLL) -> ctypes.WinDLL:
     user32.ClientToScreen.restype = ctypes.c_bool
     user32.ScreenToClient.argtypes = (HWND, ctypes.POINTER(POINT))
     user32.ScreenToClient.restype = ctypes.c_bool
-    user32.WindowFromPoint.argtypes = (POINT,)
-    user32.WindowFromPoint.restype = HWND
     return user32
 
 

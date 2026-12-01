@@ -149,7 +149,7 @@ def test_list_processes_and_pid_only_target_no_openprocess() -> None:
     resolved = backend.resolve_window(pid_target)
     assert resolved.pid == procs[0].pid
 
-    # Ensure win32 window module uses Toolhelp32 snapshot instead of OpenProcess/UIPI probing
+    # Ensure win32 window module uses ONLY click-style EnumWindows (no process/child scanning)
     win_src = (
         Path(__file__).resolve().parents[2]
         / "src"
@@ -158,6 +158,20 @@ def test_list_processes_and_pid_only_target_no_openprocess() -> None:
         / "win32"
         / "window.py"
     ).read_text(encoding="utf-8")
-    assert "kernel32.OpenProcess" not in win_src
-    assert "check_uipi_conflict" not in win_src
-    assert "CreateToolhelp32Snapshot" in win_src
+    for forbidden in (
+        "OpenProcess",
+        "OpenProcessToken",
+        "QueryFullProcessImageName",
+        "CreateToolhelp32Snapshot",
+        "Process32FirstW",
+        "Process32NextW",
+        "EnumChildWindows",
+        "WindowFromPoint",
+        "GetWindowRect",
+        "GetClientRect",
+        "check_uipi_conflict",
+    ):
+        assert f"user32.{forbidden}" not in win_src
+        assert f"kernel32.{forbidden}" not in win_src
+        assert f"advapi32.{forbidden}" not in win_src
+    assert "user32.EnumWindows" in win_src

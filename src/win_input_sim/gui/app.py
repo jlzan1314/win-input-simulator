@@ -85,7 +85,7 @@ def launch_gui(
     if app is None:
         app = QApplication(sys.argv)
     assert isinstance(app, QApplication)
-    app.setApplicationName("win-input-simulator")
+    app.setApplicationName("点击器")
     app.setStyleSheet(FLUENT_LIGHT_QSS)
 
     config = load_app_config(config_path)

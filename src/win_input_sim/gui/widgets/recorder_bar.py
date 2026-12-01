@@ -127,7 +127,7 @@ class MiniRecorderBar(QWidget):
     def __init__(self, session: RecorderSession, parent=None) -> None:
         super().__init__(parent)
         self.session = session
-        self.setWindowTitle("正在录制 - win-sim")
+        self.setWindowTitle("正在录制 - 点击器")
         self.setWindowFlags(Qt.WindowType.Tool | Qt.WindowType.WindowStaysOnTopHint)
 
         layout = QHBoxLayout(self)

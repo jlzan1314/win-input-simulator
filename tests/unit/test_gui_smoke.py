@@ -47,23 +47,43 @@ def test_main_window_friendly_settings_visual_editor_and_templates(tmp_path: Pat
     cfg_path = tmp_path / "app_config.json"
 
     win = MainWindow(dry_run=True, config_path=cfg_path)
-    # 0. Verify version info is shown in both window title and status bar
-    assert f"v{__version__}" in win.windowTitle()
+    # 0. Verify title is 点击器 and version info is shown in both window title and status bar
+    assert win.windowTitle() == f"点击器 v{__version__}"
     assert f"v{__version__}" in win.version_lbl.text()
 
-    # 1. Verify settings panel only lists processes (PID + name) with no probe/bind buttons
-    assert win.settings_panel.process_table.columnCount() == 2
+    # 1. Settings lists visible windows (Title/PID/HWND) with no probe/bind buttons
+    assert win.settings_panel.process_table.columnCount() == 3
     assert win.settings_panel.process_table.rowCount() >= 3
     for removed_attr in ("highlight_btn", "test_conn_btn", "pick_btn", "bind_btn", "child_combo"):
         assert not hasattr(win.settings_panel, removed_attr)
 
-    # 2. Click notepad.exe row in Settings to record PID only & auto-save
+    # 1b. Search by window title (like click project), multi-keyword, and PID
+    win.settings_panel.search_edit.setText("记事本")
+    app.processEvents()
+    assert win.settings_panel.process_table.rowCount() == 1
+    assert "记事本" in win.settings_panel.process_table.item(0, 0).text()
+
+    win.settings_panel.search_edit.setText("目标 Demo")
+    app.processEvents()
+    assert win.settings_panel.process_table.rowCount() == 1
+    assert "DemoApp" in win.settings_panel.process_table.item(0, 0).text()
+
+    win.settings_panel.search_edit.setText("4120")
+    app.processEvents()
+    assert win.settings_panel.process_table.rowCount() == 1
+
+    win.settings_panel.search_edit.clear()
+    app.processEvents()
+    assert win.settings_panel.process_table.rowCount() >= 3
+
+    # 2. Click notepad window row in Settings to record PID/HWND & auto-save
     notepad_row = next(
         r
         for r in range(win.settings_panel.process_table.rowCount())
-        if win.settings_panel.process_table.item(r, 1).text() == "notepad.exe"
+        if "记事本" in win.settings_panel.process_table.item(r, 0).text()
     )
-    first_pid = int(win.settings_panel.process_table.item(notepad_row, 0).text())
+    first_pid = int(win.settings_panel.process_table.item(notepad_row, 1).text())
+    first_hwnd = int(win.settings_panel.process_table.item(notepad_row, 2).text(), 16)
     win.settings_panel._on_table_row_selected(notepad_row, 0)
     app.processEvents()
 
@@ -75,7 +95,7 @@ def test_main_window_friendly_settings_visual_editor_and_templates(tmp_path: Pat
     reloaded = load_app_config(cfg_path)
     assert reloaded.default_target is not None
     assert reloaded.default_target.pid == first_pid
-    assert reloaded.default_target.hwnd is None
+    assert reloaded.default_target.hwnd == first_hwnd
     assert reloaded.default_target.process_name is None
     assert reloaded.default_mode == InputMode.WINDOW_MESSAGE
     assert reloaded.delay_policy.speed_scale == 2.0

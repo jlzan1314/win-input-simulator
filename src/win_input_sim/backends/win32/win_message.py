@@ -50,7 +50,6 @@ from win_input_sim.core.models import (
     InputMode,
     MouseButton,
     Point,
-    ProcessInfo,
     ScrollOrientation,
     WindowInfo,
     WindowTarget,
@@ -348,9 +347,6 @@ class WindowMessageBackend(InputBackend):
         info = self._resolve_required(target)
         msg, wp, lp = build_char_message(ch)
         self._post(self._resolve_keyboard_hwnd(info.hwnd), msg, wp, lp)
-
-    def list_processes(self) -> list[ProcessInfo]:
-        return win_window.list_processes()
 
     def list_windows(
         self,
