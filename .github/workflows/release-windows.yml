@@ -72,11 +72,13 @@ jobs:
       - name: Build Windows executables and release zip
         shell: pwsh
         run: |
-          $buildArgs = @("-Version", "${{ steps.meta.outputs.version }}")
-          if ("${{ inputs.require_admin }}" -eq "true") {
-            $buildArgs += "-RequireAdmin"
+          $buildParams = @{
+            Version = "${{ steps.meta.outputs.version }}"
           }
-          .\scripts\build_windows.ps1 @buildArgs
+          if ("${{ inputs.require_admin }}" -eq "true") {
+            $buildParams["RequireAdmin"] = $true
+          }
+          .\scripts\build_windows.ps1 @buildParams
 
       - name: Smoke test built win-sim.exe CLI binary
         shell: pwsh
