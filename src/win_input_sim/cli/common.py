@@ -164,7 +164,17 @@ def exit_with_error(exc: Exception, *, as_json: bool) -> None:
         payload = {"ok": False, "error": str(exc), "exit_code": code}
 
     if as_json:
-        typer.echo(json.dumps(payload, ensure_ascii=False))
+        try:
+            typer.echo(json.dumps(payload, ensure_ascii=False))
+        except UnicodeEncodeError:
+            typer.echo(json.dumps(payload, ensure_ascii=True))
     else:
-        print(f"Error (code={code}): {payload['error']}", file=sys.stderr)
+        msg = f"Error (code={code}): {payload['error']}"
+        try:
+            print(msg, file=sys.stderr)
+        except UnicodeEncodeError:
+            print(
+                msg.encode("utf-8", errors="replace").decode("ascii", errors="replace"),
+                file=sys.stderr,
+            )
     raise typer.Exit(code=code)
