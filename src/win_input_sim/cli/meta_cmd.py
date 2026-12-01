@@ -112,7 +112,7 @@ def gui_command(
             import subprocess
             import sys
 
-            sibling = Path(sys.executable).resolve().parent / "win-sim-gui.exe"
+            sibling = Path(sys.executable).resolve().parent / "win-click.exe"
             if sibling.exists():
                 cmd = [str(sibling)]
                 if workflow_file is not None:

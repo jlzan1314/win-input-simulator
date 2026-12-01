@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Build standalone Windows executables (win-sim.exe CLI + win-sim-gui.exe GUI) and release zip with PyInstaller.
+    Build standalone Windows executables (win-sim.exe CLI + win-click.exe GUI) and release zip with PyInstaller.
 .EXAMPLE
     .\scripts\build_windows.ps1
     .\scripts\build_windows.ps1 -RequireAdmin -Version "0.1.0"
@@ -40,9 +40,9 @@ $CliArgs = $PyInstallerArgsCommon + @(
 )
 python -m PyInstaller @CliArgs
 
-Write-Host "[2/3] Building GUI executable: win-sim-gui.exe ..."
+Write-Host "[2/3] Building GUI executable: win-click.exe ..."
 $GuiArgs = $PyInstallerArgsCommon + @(
-    "--name", "win-sim-gui",
+    "--name", "win-click",
     "--windowed",
     "src/win_input_sim/gui/app.py"
 )
@@ -57,7 +57,7 @@ foreach ($Dll in @("MSVCP140.dll", "MSVCP140_1.dll", "MSVCP140_2.dll")) {
     }
 }
 if ($RequireAdmin) {
-    Write-Host "Embedding requireAdministrator UAC manifest into win-sim-gui.exe"
+    Write-Host "Embedding requireAdministrator UAC manifest into win-click.exe"
     $GuiArgs += "--uac-admin"
 }
 python -m PyInstaller @GuiArgs
@@ -71,10 +71,10 @@ New-Item -ItemType Directory -Path (Join-Path $StageDir "docs") | Out-Null
 
 if ($OneFile) {
     Copy-Item "dist\win-sim.exe" $StageDir
-    Copy-Item "dist\win-sim-gui.exe" $StageDir
+    Copy-Item "dist\win-click.exe" $StageDir
 } else {
     Copy-Item -Recurse "dist\win-sim" $StageDir
-    Copy-Item -Recurse "dist\win-sim-gui" $StageDir
+    Copy-Item -Recurse "dist\win-click" $StageDir
 }
 
 Copy-Item "README.md" $StageDir
@@ -95,7 +95,7 @@ Compress-Archive -Path (Join-Path $StageDir "*") -DestinationPath $ZipPath
 
 $HashTargets = @($ZipPath)
 if ($OneFile) {
-    $HashTargets += @("dist\win-sim.exe", "dist\win-sim-gui.exe")
+    $HashTargets += @("dist\win-sim.exe", "dist\win-click.exe")
 }
 $HashLines = foreach ($Target in $HashTargets) {
     $H = Get-FileHash -Algorithm SHA256 -Path $Target
