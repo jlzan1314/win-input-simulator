@@ -21,7 +21,7 @@ class AppConfig(BaseModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    default_mode: InputMode = InputMode.SYSTEM_SEND_INPUT
+    default_mode: InputMode = InputMode.WINDOW_MESSAGE
     default_target: WindowTarget | None = None
     auto_rebind_target: bool = True
     prompt_admin_on_startup: bool = True

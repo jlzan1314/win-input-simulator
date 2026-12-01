@@ -595,14 +595,14 @@ class PropertyPanel(QWidget):
             cnt_spin = QSpinBox()
             cnt_spin.setRange(0, 1_000_000)
             cnt_spin.setValue(step.count or 0)
-            cnt_spin.setSuffix(" 次 (0=按时长)")
+            cnt_spin.setSuffix(" 次 (0=一直循环)")
             cnt_spin.valueChanged.connect(self._on_visual_changed)
             self.specific_layout.addRow("总点击次数:", cnt_spin)
 
             dur_spin = QDoubleSpinBox()
             dur_spin.setRange(0.0, 86400.0)
             dur_spin.setValue(step.duration_s or 0.0)
-            dur_spin.setSuffix(" 秒 (0=按次数)")
+            dur_spin.setSuffix(" 秒 (0=不限时长)")
             dur_spin.valueChanged.connect(self._on_visual_changed)
             self.specific_layout.addRow("持续总时长:", dur_spin)
 
@@ -617,7 +617,7 @@ class PropertyPanel(QWidget):
                     "button": MouseButton(btn_cb.currentData()),
                     "interval_ms": iv_spin.value(),
                     "jitter_ms": jit_spin.value(),
-                    "count": cnt_spin.value() or (None if dur_spin.value() > 0 else 1),
+                    "count": cnt_spin.value(),
                     "duration_s": dur_spin.value() or None,
                     "compensate_drift": drift_chk.isChecked(),
                 }
@@ -733,17 +733,25 @@ class PropertyPanel(QWidget):
             self.specific_layout.addRow("按键间隔:", iv_spin)
 
             cnt_spin = QSpinBox()
-            cnt_spin.setRange(1, 1_000_000)
-            cnt_spin.setValue(step.count or 5)
-            cnt_spin.setSuffix(" 次")
+            cnt_spin.setRange(0, 1_000_000)
+            cnt_spin.setValue(step.count or 0)
+            cnt_spin.setSuffix(" 次 (0=一直循环)")
             cnt_spin.valueChanged.connect(self._on_visual_changed)
             self.specific_layout.addRow("连按次数:", cnt_spin)
+
+            dur_spin = QDoubleSpinBox()
+            dur_spin.setRange(0.0, 86400.0)
+            dur_spin.setValue(step.duration_s or 0.0)
+            dur_spin.setSuffix(" 秒 (0=不限时长)")
+            dur_spin.valueChanged.connect(self._on_visual_changed)
+            self.specific_layout.addRow("持续总时长:", dur_spin)
 
             self._specific_readers.append(
                 lambda: {
                     "key": extract_key_code(key_cb, default="space"),
                     "interval_ms": iv_spin.value(),
                     "count": cnt_spin.value(),
+                    "duration_s": dur_spin.value() or None,
                 }
             )
 

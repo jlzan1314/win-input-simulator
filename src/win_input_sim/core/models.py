@@ -316,34 +316,32 @@ class IntervalClickStep(BaseStep):
     interval_ms: int = Field(default=500, ge=1, le=3_600_000)
     jitter_ms: int = Field(default=0, ge=0, le=60_000)
     hold_ms: int = Field(default=40, ge=0, le=60_000)
-    count: int | None = Field(default=10, ge=1, le=1_000_000)
+    count: int | None = Field(
+        default=0,
+        ge=0,
+        le=1_000_000,
+        description="Total clicks; 0 or None means loop continuously until stopped.",
+    )
     duration_s: float | None = Field(default=None, gt=0.0, le=86_400.0)
     compensate_drift: bool = True
     move_profile: MoveProfile = Field(default_factory=MoveProfile)
-
-    @model_validator(mode="after")
-    def _validate_stop_condition(self) -> IntervalClickStep:
-        if self.count is None and self.duration_s is None:
-            raise ValueError("interval_click requires at least one of 'count' or 'duration_s'")
-        return self
 
 
 class IntervalKeyStep(BaseStep):
     type: Literal["interval_key"] = "interval_key"
     key: str = Field(min_length=1)
-    interval_ms: int = Field(default=300, ge=1, le=3_600_000)
+    interval_ms: int = Field(default=500, ge=1, le=3_600_000)
     jitter_ms: int = Field(default=0, ge=0, le=60_000)
     hold_ms: int = Field(default=40, ge=0, le=60_000)
-    count: int | None = Field(default=10, ge=1, le=1_000_000)
+    count: int | None = Field(
+        default=0,
+        ge=0,
+        le=1_000_000,
+        description="Total key taps; 0 or None means loop continuously until stopped.",
+    )
     duration_s: float | None = Field(default=None, gt=0.0, le=86_400.0)
     compensate_drift: bool = True
     use_scancode: bool = True
-
-    @model_validator(mode="after")
-    def _validate_stop_condition(self) -> IntervalKeyStep:
-        if self.count is None and self.duration_s is None:
-            raise ValueError("interval_key requires at least one of 'count' or 'duration_s'")
-        return self
 
 
 class WaitStep(BaseStep):
@@ -394,7 +392,7 @@ class WaitKeyStep(BaseStep):
 
 class LoopStep(BaseStep):
     type: Literal["loop"] = "loop"
-    count: int | None = Field(default=1, ge=1, le=1_000_000)
+    count: int | None = Field(default=1, ge=0, le=1_000_000)
     duration_s: float | None = Field(default=None, gt=0.0, le=86_400.0)
     infinite: bool = False
     iteration_gap_ms: int = Field(default=0, ge=0, le=3_600_000)
@@ -402,6 +400,8 @@ class LoopStep(BaseStep):
 
     @model_validator(mode="after")
     def _validate_loop_bounds(self) -> LoopStep:
+        if self.count == 0:
+            self.infinite = True
         if not self.infinite and self.count is None and self.duration_s is None:
             raise ValueError("loop step requires 'count', 'duration_s', or infinite=True")
         return self
@@ -480,7 +480,7 @@ class Workflow(BaseModel):
     id: str = Field(default_factory=lambda: f"wf_{uuid4().hex[:8]}")
     name: str = "Untitled Workflow"
     description: str = ""
-    default_backend: InputMode = InputMode.SYSTEM_SEND_INPUT
+    default_backend: InputMode = InputMode.WINDOW_MESSAGE
     default_target: WindowTarget | None = None
     delay_policy: DelayPolicy = Field(default_factory=DelayPolicy)
     failsafe_config: FailsafeConfig = Field(default_factory=FailsafeConfig)

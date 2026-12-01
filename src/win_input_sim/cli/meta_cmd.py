@@ -106,7 +106,20 @@ def gui_command(
 ) -> None:
     """启动 PySide6 桌面可视化编排与录制界面。"""
     try:
-        from win_input_sim.gui.app import launch_gui
+        try:
+            from win_input_sim.gui.app import launch_gui
+        except ImportError:
+            import subprocess
+            import sys
+
+            sibling = Path(sys.executable).resolve().parent / "win-sim-gui.exe"
+            if sibling.exists():
+                cmd = [str(sibling)]
+                if workflow_file is not None:
+                    cmd.append(str(workflow_file))
+                subprocess.Popen(cmd)
+                raise typer.Exit(code=0) from None
+            raise
 
         code = launch_gui(workflow_path=workflow_file, dry_run=dry_run)
         raise typer.Exit(code=code)

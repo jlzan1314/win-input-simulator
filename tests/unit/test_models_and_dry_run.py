@@ -65,7 +65,13 @@ def test_model_validation_rejects_invalid_inputs() -> None:
         WaitStep(kind="random", min_ms=200, max_ms=100)
 
     with pytest.raises(ValidationError):
-        IntervalClickStep(interval_ms=100, count=None, duration_s=None)
+        IntervalClickStep(interval_ms=100, count=-1)
+
+    # count=0 or None means continuous loop until stopped
+    inf_click = IntervalClickStep(interval_ms=100, count=0)
+    assert inf_click.count == 0
+    inf_loop = LoopStep(count=0)
+    assert inf_loop.infinite is True
 
     with pytest.raises(ValidationError):
         LoopStep(count=None, duration_s=None, infinite=False)

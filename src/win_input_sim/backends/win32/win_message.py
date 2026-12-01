@@ -34,6 +34,7 @@ from win_input_sim.backends.win32.ctypes_defs import (
     WM_XBUTTONUP,
     XBUTTON1,
     XBUTTON2,
+    configure_user32,
     enable_per_monitor_dpi_awareness,
     make_key_lparam,
     make_lparam_point,
@@ -161,7 +162,7 @@ class WindowMessageBackend(InputBackend):
                     "Use --dry-run on macOS/Linux."
                 )
             enable_per_monitor_dpi_awareness()
-            self._user32 = ctypes.WinDLL("user32", use_last_error=True)
+            self._user32 = configure_user32(ctypes.WinDLL("user32", use_last_error=True))
         else:
             self._user32 = None
 
@@ -305,6 +306,11 @@ class WindowMessageBackend(InputBackend):
         )
         self._post(info.hwnd, msg, wp, lp)
 
+    def _resolve_keyboard_hwnd(self, hwnd: int) -> int:
+        if self._post_message_fn is not None:
+            return hwnd
+        return win_window.get_keyboard_message_target(hwnd)
+
     def key_down(
         self,
         key: str,
@@ -316,7 +322,7 @@ class WindowMessageBackend(InputBackend):
         vk = name_to_vk(key)
         scan = self._map_vk_to_scancode(vk) if use_scancode else 0
         msg, wp, lp = build_key_message(vk, down=True, scan_code=scan)
-        self._post(info.hwnd, msg, wp, lp)
+        self._post(self._resolve_keyboard_hwnd(info.hwnd), msg, wp, lp)
 
     def key_up(
         self,
@@ -329,7 +335,7 @@ class WindowMessageBackend(InputBackend):
         vk = name_to_vk(key)
         scan = self._map_vk_to_scancode(vk) if use_scancode else 0
         msg, wp, lp = build_key_message(vk, down=False, scan_code=scan)
-        self._post(info.hwnd, msg, wp, lp)
+        self._post(self._resolve_keyboard_hwnd(info.hwnd), msg, wp, lp)
 
     def type_char(
         self,
@@ -340,7 +346,7 @@ class WindowMessageBackend(InputBackend):
     ) -> None:
         info = self._resolve_required(target)
         msg, wp, lp = build_char_message(ch)
-        self._post(info.hwnd, msg, wp, lp)
+        self._post(self._resolve_keyboard_hwnd(info.hwnd), msg, wp, lp)
 
     def list_windows(
         self,

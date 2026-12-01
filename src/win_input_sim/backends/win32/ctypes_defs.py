@@ -298,7 +298,76 @@ class MSG(ctypes.Structure):
     ]
 
 
+class GUITHREADINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", ctypes.c_uint32),
+        ("flags", ctypes.c_uint32),
+        ("hwndActive", HWND),
+        ("hwndFocus", HWND),
+        ("hwndCapture", HWND),
+        ("hwndMenuOwner", HWND),
+        ("hwndMoveSize", HWND),
+        ("hwndCaret", HWND),
+        ("rcCaret", RECT),
+    ]
+
+
+def configure_user32(user32: ctypes.WinDLL) -> ctypes.WinDLL:
+    """Attach explicit 64-bit-safe argtypes/restype to commonly used user32 functions."""
+    user32.SendInput.argtypes = (ctypes.c_uint32, ctypes.POINTER(INPUT), ctypes.c_int)
+    user32.SendInput.restype = ctypes.c_uint32
+    user32.GetCursorPos.argtypes = (ctypes.POINTER(POINT),)
+    user32.GetCursorPos.restype = ctypes.c_bool
+    user32.GetSystemMetrics.argtypes = (ctypes.c_int,)
+    user32.GetSystemMetrics.restype = ctypes.c_int
+    user32.MapVirtualKeyW.argtypes = (ctypes.c_uint32, ctypes.c_uint32)
+    user32.MapVirtualKeyW.restype = ctypes.c_uint32
+    user32.PostMessageW.argtypes = (HWND, ctypes.c_uint32, WPARAM, LPARAM)
+    user32.PostMessageW.restype = ctypes.c_bool
+    user32.SendMessageW.argtypes = (HWND, ctypes.c_uint32, WPARAM, LPARAM)
+    user32.SendMessageW.restype = LRESULT
+    user32.IsWindow.argtypes = (HWND,)
+    user32.IsWindow.restype = ctypes.c_bool
+    user32.IsWindowVisible.argtypes = (HWND,)
+    user32.IsWindowVisible.restype = ctypes.c_bool
+    user32.IsIconic.argtypes = (HWND,)
+    user32.IsIconic.restype = ctypes.c_bool
+    user32.IsChild.argtypes = (HWND, HWND)
+    user32.IsChild.restype = ctypes.c_bool
+    user32.GetForegroundWindow.argtypes = ()
+    user32.GetForegroundWindow.restype = HWND
+    user32.GetWindowTextLengthW.argtypes = (HWND,)
+    user32.GetWindowTextLengthW.restype = ctypes.c_int
+    user32.GetWindowTextW.argtypes = (HWND, ctypes.c_wchar_p, ctypes.c_int)
+    user32.GetWindowTextW.restype = ctypes.c_int
+    user32.GetClassNameW.argtypes = (HWND, ctypes.c_wchar_p, ctypes.c_int)
+    user32.GetClassNameW.restype = ctypes.c_int
+    user32.GetWindowThreadProcessId.argtypes = (HWND, ctypes.POINTER(ctypes.c_uint32))
+    user32.GetWindowThreadProcessId.restype = ctypes.c_uint32
+    user32.GetGUIThreadInfo.argtypes = (ctypes.c_uint32, ctypes.POINTER(GUITHREADINFO))
+    user32.GetGUIThreadInfo.restype = ctypes.c_bool
+    user32.GetWindowRect.argtypes = (HWND, ctypes.POINTER(RECT))
+    user32.GetWindowRect.restype = ctypes.c_bool
+    user32.GetClientRect.argtypes = (HWND, ctypes.POINTER(RECT))
+    user32.GetClientRect.restype = ctypes.c_bool
+    user32.ClientToScreen.argtypes = (HWND, ctypes.POINTER(POINT))
+    user32.ClientToScreen.restype = ctypes.c_bool
+    user32.ScreenToClient.argtypes = (HWND, ctypes.POINTER(POINT))
+    user32.ScreenToClient.restype = ctypes.c_bool
+    user32.WindowFromPoint.argtypes = (POINT,)
+    user32.WindowFromPoint.restype = HWND
+    return user32
+
+
 # ---------------- Pure Math & Bitpack Helpers ----------------
+
+
+def to_signed_lparam(value: int) -> int:
+    """Convert unsigned 32-bit LPARAM bit pattern to signed int for Win32 PostMessageW."""
+    value &= 0xFFFFFFFF
+    if value >= 0x80000000:
+        value -= 0x100000000
+    return value
 
 
 def normalize_virtual_screen_coords(
@@ -321,7 +390,7 @@ def normalize_virtual_screen_coords(
 
 def make_lparam_point(x: int, y: int) -> int:
     """Pack signed 16-bit (x, y) client coordinates into Win32 LPARAM."""
-    return ((y & 0xFFFF) << 16) | (x & 0xFFFF)
+    return to_signed_lparam(((y & 0xFFFF) << 16) | (x & 0xFFFF))
 
 
 def make_key_lparam(
@@ -344,7 +413,7 @@ def make_key_lparam(
         val |= 1 << 30
     if transition:
         val |= 1 << 31
-    return val
+    return to_signed_lparam(val)
 
 
 def enable_per_monitor_dpi_awareness() -> bool:

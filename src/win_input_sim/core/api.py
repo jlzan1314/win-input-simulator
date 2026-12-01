@@ -389,7 +389,7 @@ class InputClient(AbstractContextManager["InputClient"]):
         interval_ms: int = 500,
         jitter_ms: int = 0,
         hold_ms: int = 40,
-        count: int | None = None,
+        count: int | None = 0,
         duration_s: float | None = None,
         compensate_drift: bool = True,
         move_profile: MoveProfile | None = None,
@@ -397,8 +397,8 @@ class InputClient(AbstractContextManager["InputClient"]):
         delay_before_ms: int = 0,
         delay_after_ms: int = 0,
     ) -> int:
-        if count is None and duration_s is None:
-            raise ValueError("interval_click requires 'count' or 'duration_s'")
+        # count == 0 or None means loop continuously until cancelled or duration_s expires
+        effective_count = None if (count is None or count <= 0) else count
         eff_target = self._effective_target(target)
         pt = _coerce_point(pos)
         self._before_action(delay_before_ms)
@@ -410,7 +410,7 @@ class InputClient(AbstractContextManager["InputClient"]):
         start_s = self.backend.clock.monotonic()
         with self.pacer(interval_ms, jitter_ms=jitter_ms, compensate_drift=compensate_drift) as p:
             while True:
-                if count is not None and executed >= count:
+                if effective_count is not None and executed >= effective_count:
                     break
                 if (
                     duration_s is not None
@@ -425,7 +425,7 @@ class InputClient(AbstractContextManager["InputClient"]):
                     target=eff_target,
                 )
                 executed += 1
-                if count is not None and executed >= count:
+                if effective_count is not None and executed >= effective_count:
                     break
                 if (
                     duration_s is not None
@@ -556,7 +556,7 @@ class InputClient(AbstractContextManager["InputClient"]):
         interval_ms: int = 300,
         jitter_ms: int = 0,
         hold_ms: int = 40,
-        count: int | None = None,
+        count: int | None = 0,
         duration_s: float | None = None,
         compensate_drift: bool = True,
         use_scancode: bool = True,
@@ -564,8 +564,8 @@ class InputClient(AbstractContextManager["InputClient"]):
         delay_before_ms: int = 0,
         delay_after_ms: int = 0,
     ) -> int:
-        if count is None and duration_s is None:
-            raise ValueError("interval_key requires 'count' or 'duration_s'")
+        # count == 0 or None means loop continuously until cancelled or duration_s expires
+        effective_count = None if (count is None or count <= 0) else count
         eff_target = self._effective_target(target)
         self._before_action(delay_before_ms)
 
@@ -573,7 +573,7 @@ class InputClient(AbstractContextManager["InputClient"]):
         start_s = self.backend.clock.monotonic()
         with self.pacer(interval_ms, jitter_ms=jitter_ms, compensate_drift=compensate_drift) as p:
             while True:
-                if count is not None and executed >= count:
+                if effective_count is not None and executed >= effective_count:
                     break
                 if (
                     duration_s is not None
@@ -587,7 +587,7 @@ class InputClient(AbstractContextManager["InputClient"]):
                     target=eff_target,
                 )
                 executed += 1
-                if count is not None and executed >= count:
+                if effective_count is not None and executed >= effective_count:
                     break
                 if (
                     duration_s is not None

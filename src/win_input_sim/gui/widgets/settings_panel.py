@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtCore import Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -374,7 +374,14 @@ class SettingsPanel(QWidget):
         ]
         self.window_table.setRowCount(len(filtered))
         for row, w in enumerate(filtered):
-            uipi_txt = "⚠ 需管理员" if w.uipi_blocked else ("管理员" if w.is_elevated else "✓ 正常")
+            if w.uipi_blocked:
+                uipi_txt = "⚠ 需管理员"
+            elif w.is_elevated is True:
+                uipi_txt = "管理员"
+            elif w.is_elevated is False:
+                uipi_txt = "✓ 正常"
+            else:
+                uipi_txt = "纯窗口消息"
             cells = [
                 w.title or "(无标题)",
                 w.process_name or "-",
@@ -459,20 +466,58 @@ class SettingsPanel(QWidget):
         self.status_message.emit("已取消默认目标窗口绑定")
 
     def _on_highlight_selected(self) -> None:
-        hwnd = self._selected_window.hwnd if self._selected_window else None
-        if hwnd is None and self._bound_target is not None:
+        info = self._selected_window
+        if info is None and self._bound_target is not None:
             try:
-                hwnd = self.backend.resolve_window(self._bound_target).hwnd
+                info = self.backend.resolve_window(self._bound_target)
             except Exception:
-                hwnd = None
-        if hwnd is None:
+                info = None
+        if info is None:
             QMessageBox.information(self, "提示", "请先在列表中选中或绑定一个窗口。")
             return
-        ok = self.backend.highlight_window(hwnd, duration_ms=700)
-        if ok:
-            self.status_message.emit(f"已高亮闪烁窗口 {hex(hwnd)}")
-        else:
-            self.status_message.emit("当前环境不支持原生窗口红框高亮或窗口已关闭")
+        # Refresh latest window rect using read-only user32 GetWindowRect (no GetWindowDC)
+        try:
+            info = self.backend.resolve_window(WindowTarget(hwnd=info.hwnd))
+        except Exception:
+            pass
+        left, top, right, bottom = info.rect
+        w = max(0, right - left)
+        h = max(0, bottom - top)
+        if w <= 0 or h <= 0:
+            self.status_message.emit("目标窗口已最小化或无有效区域，无法显示红框提示")
+            return
+        self._show_overlay_highlight(left, top, w, h, duration_ms=700)
+        self.status_message.emit(
+            f"已叠加独立红框提示窗口 {hex(info.hwnd)} ({left}, {top}, {w}×{h})"
+        )
+
+    def _show_overlay_highlight(
+        self, x: int, y: int, width: int, height: int, *, duration_ms: int = 700
+    ) -> None:
+        """Show a transient click-through Qt border owned by this app (never calls GetWindowDC)."""
+
+        class _HighlightOverlay(QWidget):
+            def paintEvent(self, _event) -> None:  # noqa: N802
+                painter = QPainter(self)
+                pen = QPen(QColor("#dc2626"), 4)
+                painter.setPen(pen)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRect(2, 2, max(1, self.width() - 4), max(1, self.height() - 4))
+
+        overlay = _HighlightOverlay()
+        overlay.setWindowFlags(
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+            | Qt.WindowType.WindowDoesNotAcceptFocus
+            | Qt.WindowType.WindowTransparentForInput
+        )
+        overlay.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        overlay.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        overlay.setGeometry(x, y, width, height)
+        overlay.show()
+        self._active_overlay = overlay
+        QTimer.singleShot(duration_ms, overlay.close)
 
     def _on_test_connection(self) -> None:
         target = self._bound_target

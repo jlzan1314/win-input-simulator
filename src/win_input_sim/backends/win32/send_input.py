@@ -42,6 +42,7 @@ from win_input_sim.backends.win32.ctypes_defs import (
     SM_YVIRTUALSCREEN,
     XBUTTON1,
     XBUTTON2,
+    configure_user32,
     enable_per_monitor_dpi_awareness,
     name_to_vk,
     normalize_virtual_screen_coords,
@@ -205,7 +206,7 @@ class SendInputBackend(InputBackend):
                     "Use --dry-run on macOS/Linux."
                 )
             enable_per_monitor_dpi_awareness()
-            self._user32 = ctypes.WinDLL("user32", use_last_error=True)
+            self._user32 = configure_user32(ctypes.WinDLL("user32", use_last_error=True))
         else:
             self._user32 = None
 

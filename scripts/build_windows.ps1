@@ -29,10 +29,13 @@ if ($OneFile) {
     $PyInstallerArgsCommon += "--onefile"
 }
 
-Write-Host "[1/3] Building CLI executable: win-sim.exe ..."
+Write-Host "[1/3] Building CLI executable: win-sim.exe (lightweight, without PySide6) ..."
 $CliArgs = $PyInstallerArgsCommon + @(
     "--name", "win-sim",
     "--console",
+    "--exclude-module", "PySide6",
+    "--exclude-module", "shiboken6",
+    "--exclude-module", "win_input_sim.gui",
     "src/win_input_sim/__main__.py"
 )
 python -m PyInstaller @CliArgs
@@ -43,6 +46,16 @@ $GuiArgs = $PyInstallerArgsCommon + @(
     "--windowed",
     "src/win_input_sim/gui/app.py"
 )
+# Ensure newer MSVCP140*.dll from PySide6 is also placed in bundle root to avoid
+# ABI mismatch with older C:\Windows\System32\MSVCP140.dll (e.g. 14.36 vs 14.40+).
+$PySideDir = python -c "import pathlib, PySide6; print(pathlib.Path(PySide6.__file__).parent)"
+foreach ($Dll in @("MSVCP140.dll", "MSVCP140_1.dll", "MSVCP140_2.dll")) {
+    $DllPath = Join-Path $PySideDir $Dll
+    if (Test-Path $DllPath) {
+        Write-Host "Bundling root runtime DLL: $DllPath"
+        $GuiArgs += @("--add-binary", "$DllPath;.")
+    }
+}
 if ($RequireAdmin) {
     Write-Host "Embedding requireAdministrator UAC manifest into win-sim-gui.exe"
     $GuiArgs += "--uac-admin"

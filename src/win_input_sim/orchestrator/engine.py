@@ -505,13 +505,14 @@ class WorkflowEngine:
                     client.wait_ms(step.delay_before_ms)
                 loop_start = client.backend.clock.monotonic()
                 iteration = 0
+                is_infinite = step.infinite or step.count == 0
                 while True:
                     self.control.wait_if_paused()
                     self.control.check()
                     self._check_deadline(
                         client.backend.clock, deadline_s, "Workflow execution exceeded timeout_s"
                     )
-                    if not step.infinite:
+                    if not is_infinite:
                         if step.count is not None and iteration >= step.count:
                             break
                         if (
@@ -529,7 +530,7 @@ class WorkflowEngine:
                         counters=counters,
                     )
                     iteration += 1
-                    if not step.infinite:
+                    if not is_infinite:
                         if step.count is not None and iteration >= step.count:
                             break
                         if (

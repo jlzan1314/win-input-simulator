@@ -4,20 +4,18 @@ import ctypes
 import os
 import re
 import sys
-import time
 
-from win_input_sim.backends.win32.ctypes_defs import POINT, RECT
+from win_input_sim.backends.win32.ctypes_defs import (
+    GUITHREADINFO,
+    POINT,
+    RECT,
+    configure_user32,
+)
 from win_input_sim.backends.win32.uac import check_uipi_conflict
 from win_input_sim.core.errors import BackendUnavailableError, WindowNotFoundError
 from win_input_sim.core.models import WindowInfo, WindowTarget
 
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-RDW_INVALIDATE = 0x0001
-RDW_FRAME = 0x0400
-RDW_UPDATENOW = 0x0100
-RDW_ALLCHILDREN = 0x0080
-PS_SOLID = 0
-NULL_BRUSH = 5
 
 
 def _ensure_windows() -> None:
@@ -27,10 +25,27 @@ def _ensure_windows() -> None:
         )
 
 
+def _get_user32() -> ctypes.WinDLL:
+    return configure_user32(ctypes.WinDLL("user32", use_last_error=True))
+
+
 def _query_process_name(pid: int) -> str:
+    """Query process basename only when explicitly requested by a process-name filter."""
     if sys.platform != "win32" or pid <= 0:
         return ""
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.argtypes = (ctypes.c_uint32, ctypes.c_bool, ctypes.c_uint32)
+    kernel32.OpenProcess.restype = ctypes.c_void_p
+    kernel32.CloseHandle.argtypes = (ctypes.c_void_p,)
+    kernel32.CloseHandle.restype = ctypes.c_bool
+    kernel32.QueryFullProcessImageNameW.argtypes = (
+        ctypes.c_void_p,
+        ctypes.c_uint32,
+        ctypes.c_wchar_p,
+        ctypes.POINTER(ctypes.c_uint32),
+    )
+    kernel32.QueryFullProcessImageNameW.restype = ctypes.c_bool
+
     h_proc = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
     if not h_proc:
         return ""
@@ -44,10 +59,19 @@ def _query_process_name(pid: int) -> str:
         kernel32.CloseHandle(h_proc)
 
 
-def get_window_info(hwnd: int, *, parent_hwnd: int | None = None) -> WindowInfo:
-    """Query metadata, geometry, and UIPI status for a Windows HWND."""
+def get_window_info(
+    hwnd: int,
+    *,
+    parent_hwnd: int | None = None,
+    probe_process: bool = False,
+) -> WindowInfo:
+    """Query metadata and geometry for a Windows HWND using pure read-only user32 APIs.
+
+    By default (`probe_process=False`), does NOT call OpenProcess/OpenProcessToken
+    against target processes, matching minimal non-intrusive window messaging tools.
+    """
     _ensure_windows()
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32 = _get_user32()
 
     title_len = user32.GetWindowTextLengthW(hwnd)
     title_buf = ctypes.create_unicode_buffer(max(1, title_len + 1))
@@ -58,11 +82,19 @@ def get_window_info(hwnd: int, *, parent_hwnd: int | None = None) -> WindowInfo:
 
     pid = ctypes.c_uint32(0)
     user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-    proc_name = _query_process_name(pid.value)
+
+    if probe_process:
+        proc_name = _query_process_name(pid.value)
+        elevated, uipi_blocked = check_uipi_conflict(pid.value)
+    else:
+        proc_name = ""
+        elevated = None
+        uipi_blocked = False
 
     visible = bool(user32.IsWindowVisible(hwnd))
     minimized = bool(user32.IsIconic(hwnd))
-    active = int(user32.GetForegroundWindow()) == int(hwnd)
+    fg = user32.GetForegroundWindow()
+    active = bool(fg) and int(fg) == int(hwnd)
 
     w_rect = RECT()
     user32.GetWindowRect(hwnd, ctypes.byref(w_rect))
@@ -73,12 +105,10 @@ def get_window_info(hwnd: int, *, parent_hwnd: int | None = None) -> WindowInfo:
     origin = POINT(0, 0)
     user32.ClientToScreen(hwnd, ctypes.byref(origin))
 
-    elevated, uipi_blocked = check_uipi_conflict(pid.value)
-
     return WindowInfo(
         hwnd=int(hwnd),
-        title=title_buf.value,
-        class_name=cls_buf.value,
+        title=title_buf.value.strip(),
+        class_name=cls_buf.value.strip(),
         pid=pid.value,
         process_name=proc_name,
         visible=visible,
@@ -99,18 +129,19 @@ def list_windows(
     process_name: str | None = None,
     include_invisible: bool = False,
 ) -> list[WindowInfo]:
-    """Enumerate top-level Windows windows with optional filtering."""
+    """Enumerate top-level Windows windows using pure user32 queries."""
     _ensure_windows()
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32 = _get_user32()
     results: list[WindowInfo] = []
+    need_proc = bool(process_name)
 
-    enum_proc_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    enum_proc_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_ssize_t)
 
     def _callback(hwnd: int, _lparam: int) -> bool:
         if not include_invisible and not user32.IsWindowVisible(hwnd):
             return True
-        info = get_window_info(hwnd)
-        if not include_invisible and not info.title and not info.class_name:
+        info = get_window_info(hwnd, probe_process=need_proc)
+        if not include_invisible and not info.title:
             return True
         if title_contains and title_contains.lower() not in info.title.lower():
             return True
@@ -120,23 +151,45 @@ def list_windows(
         return True
 
     user32.EnumWindows(enum_proc_type(_callback), 0)
+    results.sort(key=lambda item: item.title.casefold())
     return results
 
 
 def list_child_windows(parent_hwnd: int) -> list[WindowInfo]:
     """Enumerate child windows of `parent_hwnd`."""
     _ensure_windows()
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32 = _get_user32()
     results: list[WindowInfo] = []
 
-    enum_proc_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    enum_proc_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_ssize_t)
 
     def _callback(hwnd: int, _lparam: int) -> bool:
-        results.append(get_window_info(hwnd, parent_hwnd=parent_hwnd))
+        results.append(get_window_info(hwnd, parent_hwnd=parent_hwnd, probe_process=False))
         return True
 
     user32.EnumChildWindows(parent_hwnd, enum_proc_type(_callback), 0)
     return results
+
+
+def get_keyboard_message_target(hwnd: int) -> int:
+    """Return the focused child HWND within `hwnd`'s GUI thread if available, else `hwnd`.
+
+    Uses pure read-only user32 GetGUIThreadInfo (no OpenProcess / AttachThreadInput).
+    """
+    _ensure_windows()
+    user32 = _get_user32()
+    if not user32.IsWindow(hwnd):
+        raise WindowNotFoundError(f"Window handle 0x{hwnd:X} is no longer valid.")
+
+    pid = ctypes.c_uint32(0)
+    thread_id = user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    info = GUITHREADINFO()
+    info.cbSize = ctypes.sizeof(GUITHREADINFO)
+    if user32.GetGUIThreadInfo(thread_id, ctypes.byref(info)) and info.hwndFocus:
+        focus_hwnd = int(info.hwndFocus)
+        if focus_hwnd == int(hwnd) or user32.IsChild(hwnd, focus_hwnd):
+            return focus_hwnd
+    return int(hwnd)
 
 
 def resolve_window(target: WindowTarget) -> WindowInfo:
@@ -145,17 +198,29 @@ def resolve_window(target: WindowTarget) -> WindowInfo:
     if target.is_empty():
         raise WindowNotFoundError("WindowTarget is empty; specify hwnd, title, class, or process.")
 
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32 = _get_user32()
     root: WindowInfo | None = None
 
     if target.hwnd is not None and user32.IsWindow(target.hwnd):
-        root = get_window_info(target.hwnd)
+        root = get_window_info(target.hwnd, probe_process=False)
     else:
-        candidates = list_windows(include_invisible=True)
+        # Only probe process names when the target relies solely on process_name
+        need_proc = bool(
+            target.process_name
+            and not (target.title_contains or target.title_regex or target.class_name or target.pid)
+        )
+        candidates = list_windows(
+            process_name=target.process_name if need_proc else None,
+            include_invisible=True,
+        )
         for w in candidates:
             if target.pid is not None and w.pid != target.pid:
                 continue
-            if target.process_name and w.process_name.lower() != target.process_name.lower():
+            if (
+                target.process_name
+                and w.process_name
+                and w.process_name.lower() != target.process_name.lower()
+            ):
                 continue
             if target.class_name and w.class_name != target.class_name:
                 continue
@@ -188,17 +253,17 @@ def resolve_window(target: WindowTarget) -> WindowInfo:
 def window_from_point(x: int, y: int) -> WindowInfo | None:
     """Return the window under screen coordinates `(x, y)`."""
     _ensure_windows()
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32 = _get_user32()
     pt = POINT(x, y)
     hwnd = user32.WindowFromPoint(pt)
     if not hwnd:
         return None
-    return get_window_info(int(hwnd))
+    return get_window_info(int(hwnd), probe_process=False)
 
 
 def screen_to_client(hwnd: int, x: int, y: int) -> tuple[int, int]:
     _ensure_windows()
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32 = _get_user32()
     pt = POINT(x, y)
     user32.ScreenToClient(hwnd, ctypes.byref(pt))
     return (pt.x, pt.y)
@@ -206,48 +271,16 @@ def screen_to_client(hwnd: int, x: int, y: int) -> tuple[int, int]:
 
 def client_to_screen(hwnd: int, x: int, y: int) -> tuple[int, int]:
     _ensure_windows()
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32 = _get_user32()
     pt = POINT(x, y)
     user32.ClientToScreen(hwnd, ctypes.byref(pt))
     return (pt.x, pt.y)
 
 
 def highlight_window(hwnd: int, duration_ms: int = 800) -> bool:
-    """Draw a temporary red highlight border around `hwnd` and repaint after duration."""
-    if sys.platform != "win32":
-        return False
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
-    gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
-    if not user32.IsWindow(hwnd):
-        return False
+    """Non-intrusive stub: never calls GetWindowDC/RedrawWindow on target windows.
 
-    rect = RECT()
-    if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
-        return False
-    width = rect.right - rect.left
-    height = rect.bottom - rect.top
-    if width <= 0 or height <= 0:
-        return False
-
-    hdc = user32.GetWindowDC(hwnd)
-    if not hdc:
-        return False
-    try:
-        pen = gdi32.CreatePen(PS_SOLID, 4, 0x0000FF)  # Red BGR
-        old_pen = gdi32.SelectObject(hdc, pen)
-        old_brush = gdi32.SelectObject(hdc, gdi32.GetStockObject(NULL_BRUSH))
-        gdi32.Rectangle(hdc, 2, 2, width - 2, height - 2)
-        gdi32.SelectObject(hdc, old_pen)
-        gdi32.SelectObject(hdc, old_brush)
-        gdi32.DeleteObject(pen)
-    finally:
-        user32.ReleaseDC(hwnd, hdc)
-
-    time.sleep(max(0.05, duration_ms / 1000.0))
-    user32.RedrawWindow(
-        hwnd,
-        None,
-        None,
-        RDW_INVALIDATE | RDW_FRAME | RDW_UPDATENOW | RDW_ALLCHILDREN,
-    )
-    return True
+    GUI uses its own independent transparent frameless overlay window instead.
+    """
+    _ = (hwnd, duration_ms)
+    return False

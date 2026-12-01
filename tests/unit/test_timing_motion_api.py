@@ -198,3 +198,16 @@ def test_corner_failsafe_triggers_cancellation() -> None:
     )
     with pytest.raises(ExecutionCancelledError):
         client.click((200, 200))
+
+
+def test_interval_click_and_key_count_zero_loops_until_stopped() -> None:
+    vclock = VirtualClock()
+    backend = DryRunBackend(clock=vclock)
+    client = InputClient(backend)
+
+    # count=0 with duration_s=0.25 and interval_ms=50 should run continuously for duration
+    clicks = client.interval_click((10, 20), interval_ms=50, hold_ms=10, count=0, duration_s=0.22)
+    assert clicks >= 4
+
+    keys = client.interval_key("f2", interval_ms=50, hold_ms=10, count=0, duration_s=0.22)
+    assert keys >= 4
