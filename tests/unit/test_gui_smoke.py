@@ -5,14 +5,15 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QComboBox
 
 from win_input_sim.backends.win32.uac import AdminStatus
 from win_input_sim.core.config import load_app_config
-from win_input_sim.core.models import InputMode
+from win_input_sim.core.models import ClickStep, InputMode, KeyStep, MouseButton
 from win_input_sim.gui.main_window import MainWindow
 from win_input_sim.gui.theme import FLUENT_LIGHT_QSS
 from win_input_sim.gui.widgets.admin_dialog import AdminElevationDialog
+from win_input_sim.gui.widgets.property_panel import extract_key_code
 
 
 def _get_qapp() -> QApplication:
@@ -83,5 +84,56 @@ def test_main_window_friendly_settings_visual_editor_and_templates(tmp_path: Pat
     assert win._run_worker.wait(5000)
     app.processEvents()
     assert "执行完成" in win.log_console.toPlainText()
+
+    win.close()
+
+
+def test_selecting_key_and_mouse_button_does_not_crash_and_supports_search(
+    tmp_path: Path,
+) -> None:
+    app = _get_qapp()
+    win = MainWindow(dry_run=True, config_path=tmp_path / "cfg.json")
+
+    # Add a KeyStep and a ClickStep
+    win.workflow.steps = [
+        KeyStep(name="按键步骤", key="enter"),
+        ClickStep(name="点击步骤", button=MouseButton.LEFT),
+    ]
+    win.step_editor.refresh_list(select_row=0)
+    app.processEvents()
+
+    # Locate the searchable key QComboBox inside PropertyPanel
+    combos = win.property_panel.specific_box.findChildren(QComboBox)
+    assert len(combos) >= 1
+    key_cb = combos[0]
+    assert key_cb.completer() is not None
+
+    # Change key by selecting another index and by typing Chinese alias search
+    f5_idx = key_cb.findData("f5")
+    assert f5_idx >= 0
+    key_cb.setCurrentIndex(f5_idx)
+    app.processEvents()
+
+    # Regression check: combo box must NOT have been destroyed during signal handling
+    assert key_cb.currentData() == "f5"
+    assert isinstance(win.workflow.steps[0], KeyStep)
+    assert win.workflow.steps[0].key == "f5"
+    assert "f5" in win.step_editor.list_widget.item(0).text()
+
+    # Search by Chinese name ("空格" -> "space")
+    key_cb.setCurrentText("空格")
+    app.processEvents()
+    assert extract_key_code(key_cb, default="enter") == "space"
+    assert win.workflow.steps[0].key == "space"
+
+    # Switch to ClickStep and change mouse button combo (must not crash)
+    win.step_editor.list_widget.setCurrentRow(1)
+    app.processEvents()
+    click_combos = win.property_panel.specific_box.findChildren(QComboBox)
+    btn_cb = next(c for c in click_combos if c.findData(MouseButton.RIGHT.value) >= 0)
+    btn_cb.setCurrentIndex(btn_cb.findData(MouseButton.RIGHT.value))
+    app.processEvents()
+    assert isinstance(win.workflow.steps[1], ClickStep)
+    assert win.workflow.steps[1].button == MouseButton.RIGHT
 
     win.close()

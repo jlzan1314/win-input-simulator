@@ -117,12 +117,18 @@ def format_step_summary(idx: int, step: Step) -> str:
             detail = f"{detail} {step.min_ms}..{step.max_ms}ms ({step.distribution.value})"
         else:
             detail = f"{detail} until {step.until}"
+    elif isinstance(step, KeyStep):
+        detail = f"{detail} [{step.action}] {step.key}"
     elif isinstance(step, HotkeyStep):
         detail = f"{detail} {'+'.join(step.keys)}"
     elif isinstance(step, TypeTextStep):
         detail = f"{detail} {step.text[:24]!r}"
     elif isinstance(step, IntervalClickStep):
         detail = f"{detail} every {step.interval_ms}ms x{step.count or '∞'}"
+    elif isinstance(step, IntervalKeyStep):
+        detail = f"{detail} '{step.key}' every {step.interval_ms}ms x{step.count or '∞'}"
+    elif isinstance(step, WaitKeyStep):
+        detail = f"{detail} key={step.key}"
     elif isinstance(step, LoopStep):
         detail = f"{detail} ({'∞' if step.infinite else step.count}次, {len(step.steps)}子步)"
     return f"{prefix} {detail.strip()}"
@@ -188,6 +194,13 @@ class StepEditorWidget(QWidget):
     def set_workflow(self, workflow: Workflow) -> None:
         self.workflow = workflow
         self.refresh_list()
+
+    def update_step_label(self, row: int) -> None:
+        """Update a single row label in-place without rebuilding or emitting step_selected."""
+        if 0 <= row < len(self.workflow.steps):
+            item = self.list_widget.item(row)
+            if item is not None:
+                item.setText(format_step_summary(row, self.workflow.steps[row]))
 
     def refresh_list(self, *, select_row: int | None = None) -> None:
         prev = self.list_widget.currentRow() if select_row is None else select_row

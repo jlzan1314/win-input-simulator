@@ -3,10 +3,11 @@ from __future__ import annotations
 import json
 
 from pydantic import TypeAdapter
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QCompleter,
     QDoubleSpinBox,
     QFormLayout,
     QFrame,
@@ -53,28 +54,84 @@ from win_input_sim.core.models import (
 
 _STEP_ADAPTER = TypeAdapter(Step)
 
-_COMMON_KEYS = [
-    "enter",
-    "space",
-    "esc",
-    "tab",
-    "backspace",
-    "delete",
-    "up",
-    "down",
-    "left",
-    "right",
-    "f1",
-    "f2",
-    "f5",
-    "f8",
-    "f12",
-    "a",
-    "c",
-    "v",
-    "s",
-    "z",
-]
+
+def _build_key_catalog() -> list[tuple[str, str]]:
+    catalog: list[tuple[str, str]] = [
+        ("enter", "enter (回车)"),
+        ("space", "space (空格)"),
+        ("esc", "esc (退出)"),
+        ("tab", "tab (制表符)"),
+        ("backspace", "backspace (退格)"),
+        ("delete", "delete (删除)"),
+        ("insert", "insert (插入)"),
+        ("home", "home (行首)"),
+        ("end", "end (行尾)"),
+        ("pageup", "pageup (上一页)"),
+        ("pagedown", "pagedown (下一页)"),
+        ("up", "up (方向上 ↑)"),
+        ("down", "down (方向下 ↓)"),
+        ("left", "left (方向左 ←)"),
+        ("right", "right (方向右 →)"),
+        ("capslock", "capslock (大写锁定)"),
+        ("printscreen", "printscreen (截屏)"),
+        ("pause", "pause (暂停)"),
+        ("numlock", "numlock (数字锁定)"),
+        ("ctrl", "ctrl (控制键)"),
+        ("alt", "alt (切换键)"),
+        ("shift", "shift (上档键)"),
+        ("win", "win (Windows 键)"),
+    ]
+    for f_num in range(1, 25):
+        catalog.append((f"f{f_num}", f"f{f_num} (功能键 F{f_num})"))
+    for ch in "abcdefghijklmnopqrstuvwxyz":
+        catalog.append((ch, f"{ch} (字母 {ch.upper()})"))
+    for d in range(10):
+        catalog.append((str(d), f"{d} (数字 {d})"))
+    for d in range(10):
+        catalog.append((f"num{d}", f"num{d} (小键盘 {d})"))
+    for sym, desc in (
+        (";", "; (分号 semicolon)"),
+        ("=", "= (等号 equal)"),
+        (",", ", (逗号 comma)"),
+        ("-", "- (减号 minus)"),
+        (".", ". (句号 period)"),
+        ("/", "/ (斜杠 slash)"),
+        ("`", "` (反引号 grave)"),
+        ("[", "[ (左括号 lbracket)"),
+        ("\\", "\\ (反斜杠 backslash)"),
+        ("]", "] (右括号 rbracket)"),
+        ("'", "' (引号 quote)"),
+    ):
+        catalog.append((sym, desc))
+    return catalog
+
+
+KEY_CATALOG: list[tuple[str, str]] = _build_key_catalog()
+_KEY_LABEL_TO_CODE: dict[str, str] = {}
+for _code, _label in KEY_CATALOG:
+    _KEY_LABEL_TO_CODE[_code.lower()] = _code
+    _KEY_LABEL_TO_CODE[_label.lower()] = _code
+
+
+def extract_key_code(cb: QComboBox, *, default: str) -> str:
+    """Resolve user-selected or searched text in a key combo to canonical key name."""
+    raw = cb.currentText().strip()
+    if not raw:
+        return default
+    low = raw.lower()
+    if low in _KEY_LABEL_TO_CODE:
+        return _KEY_LABEL_TO_CODE[low]
+    idx = cb.findText(raw, Qt.MatchFlag.MatchFixedString)
+    if idx >= 0:
+        data = cb.itemData(idx)
+        if isinstance(data, str) and data:
+            return data
+    # Substring fallback for Chinese alias search (e.g. typing "回车" or "空格")
+    for code, label in KEY_CATALOG:
+        if low in label.lower():
+            return code
+    return raw.split()[0].lower()
+
 
 _STEP_TITLES = {
     "click": "鼠标点击",
@@ -105,6 +162,7 @@ class PropertyPanel(QWidget):
         self._step: Step | None = None
         self._default_target_summary: str = "未绑定（全局屏幕）"
         self._loading = False
+        self._emitting = False
         self._specific_readers: list = []
         self._point_widgets: tuple[QSpinBox, QSpinBox, QComboBox] | None = None
         self._build_ui()
@@ -204,11 +262,30 @@ class PropertyPanel(QWidget):
         if self._step is not None and (self._step.target is None or self._step.target.is_empty()):
             self.target_hint_lbl.setText(f"跟随设置：{self._default_target_summary}")
 
+    @staticmethod
+    def _dispose_layout_item(item) -> None:
+        if item is None:
+            return
+        widget = item.widget()
+        if widget is not None:
+            widget.blockSignals(True)
+            widget.hide()
+            widget.setParent(None)
+            widget.deleteLater()
+            return
+        sub_layout = item.layout()
+        if sub_layout is not None:
+            while sub_layout.count() > 0:
+                PropertyPanel._dispose_layout_item(sub_layout.takeAt(0))
+            sub_layout.deleteLater()
+
     def _clear_specific_form(self) -> None:
         self._specific_readers.clear()
         self._point_widgets = None
         while self.specific_layout.rowCount() > 0:
-            self.specific_layout.removeRow(0)
+            taken = self.specific_layout.takeRow(0)
+            self._dispose_layout_item(taken.labelItem)
+            self._dispose_layout_item(taken.fieldItem)
 
     def _make_space_combo(self, current: CoordSpace) -> QComboBox:
         cb = QComboBox()
@@ -248,9 +325,30 @@ class PropertyPanel(QWidget):
     def _make_key_combo(self, current: str) -> QComboBox:
         cb = QComboBox()
         cb.setEditable(True)
-        for k in _COMMON_KEYS:
-            cb.addItem(k)
-        cb.setCurrentText(current)
+        cb.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        cb.setMaxVisibleItems(14)
+        for code, label in KEY_CATALOG:
+            cb.addItem(label, code)
+
+        completer = QCompleter(cb.model(), cb)
+        completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        cb.setCompleter(completer)
+
+        line_edit = cb.lineEdit()
+        if line_edit is not None:
+            line_edit.setPlaceholderText("输入名称搜索按键（如 enter / 回车 / f5 / 空格）...")
+            line_edit.setClearButtonEnabled(True)
+
+        norm = current.strip().lower()
+        idx = cb.findData(norm)
+        if idx >= 0:
+            cb.setCurrentIndex(idx)
+        else:
+            cb.setCurrentText(current)
+
+        cb.currentIndexChanged.connect(self._on_visual_changed)
         cb.currentTextChanged.connect(self._on_visual_changed)
         return cb
 
@@ -554,7 +652,7 @@ class PropertyPanel(QWidget):
 
             self._specific_readers.append(
                 lambda: {
-                    "key": key_cb.currentText().strip() or "enter",
+                    "key": extract_key_code(key_cb, default="enter"),
                     "action": act_cb.currentData(),
                     "hold_ms": hold_spin.value(),
                     "repeat": rep_spin.value(),
@@ -591,7 +689,7 @@ class PropertyPanel(QWidget):
                     combo.append("shift")
                 if chk_win.isChecked():
                     combo.append("win")
-                mk = main_cb.currentText().strip()
+                mk = extract_key_code(main_cb, default="")
                 if mk:
                     combo.append(mk)
                 return {"keys": combo or ["enter"]}
@@ -643,7 +741,7 @@ class PropertyPanel(QWidget):
 
             self._specific_readers.append(
                 lambda: {
-                    "key": key_cb.currentText().strip() or "space",
+                    "key": extract_key_code(key_cb, default="space"),
                     "interval_ms": iv_spin.value(),
                     "count": cnt_spin.value(),
                 }
@@ -776,7 +874,7 @@ class PropertyPanel(QWidget):
 
             self._specific_readers.append(
                 lambda: {
-                    "key": key_cb.currentText().strip() or "f8",
+                    "key": extract_key_code(key_cb, default="f8"),
                     "timeout_ms": to_spin.value() or None,
                 }
             )
@@ -813,6 +911,8 @@ class PropertyPanel(QWidget):
             )
 
     def load_step(self, index: int, step: Step | None) -> None:
+        if self._emitting:
+            return
         self._loading = True
         try:
             self._index = index
@@ -887,7 +987,11 @@ class PropertyPanel(QWidget):
             return
         self._step = updated
         self._sync_json_view(updated)
-        self.step_updated.emit(self._index, updated)
+        self._emitting = True
+        try:
+            self.step_updated.emit(self._index, updated)
+        finally:
+            self._emitting = False
 
     def _on_apply_json(self) -> None:
         if self._index < 0:

@@ -340,7 +340,7 @@ class MainWindow(QMainWindow):
     def _on_step_updated(self, row: int, updated_step: Step) -> None:
         if 0 <= row < len(self.workflow.steps):
             self.workflow.steps[row] = updated_step
-            self.step_editor.refresh_list(select_row=row)
+            self.step_editor.update_step_label(row)
 
     # -------------------- Workflow File Ops --------------------
 

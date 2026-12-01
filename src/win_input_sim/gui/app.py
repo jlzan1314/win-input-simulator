@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import traceback
 from pathlib import Path
 
 from PySide6.QtWidgets import QApplication
@@ -11,11 +12,30 @@ from win_input_sim.backends.win32.uac import (
     get_admin_status,
     relaunch_as_admin,
 )
-from win_input_sim.core.config import AppConfig, load_app_config, save_app_config
+from win_input_sim.core.config import (
+    AppConfig,
+    get_default_config_path,
+    load_app_config,
+    save_app_config,
+)
 from win_input_sim.core.logging_utils import setup_logging
 from win_input_sim.gui.main_window import MainWindow
 from win_input_sim.gui.theme import FLUENT_LIGHT_QSS
 from win_input_sim.gui.widgets.admin_dialog import AdminElevationDialog
+
+
+def _install_exception_hook() -> None:
+    def _hook(exc_type, exc_val, exc_tb) -> None:
+        text = "".join(traceback.format_exception(exc_type, exc_val, exc_tb))
+        try:
+            log_path = get_default_config_path().parent / "crash.log"
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            log_path.write_text(text, encoding="utf-8")
+        except Exception:
+            pass
+        sys.__excepthook__(exc_type, exc_val, exc_tb)
+
+    sys.excepthook = _hook
 
 
 def maybe_prompt_admin_startup(
@@ -56,6 +76,7 @@ def launch_gui(
     config_path: Path | None = None,
 ) -> int:
     """Launch PySide6 desktop GUI with Windows DPI & startup admin prompt."""
+    _install_exception_hook()
     setup_logging("INFO")
     enable_per_monitor_dpi_awareness()
 
