@@ -161,6 +161,7 @@ class InputBackend(ABC):
         title_contains: str | None = None,
         process_name: str | None = None,
         include_invisible: bool = False,
+        exclude_hwnd: int = 0,
     ) -> list[WindowInfo]: ...
 
     def list_processes(self) -> list[ProcessInfo]:

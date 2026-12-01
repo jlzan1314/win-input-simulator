@@ -349,11 +349,13 @@ class SendInputBackend(InputBackend):
         title_contains: str | None = None,
         process_name: str | None = None,
         include_invisible: bool = False,
+        exclude_hwnd: int = 0,
     ) -> list[WindowInfo]:
         return win_window.list_windows(
             title_contains=title_contains,
             process_name=process_name,
             include_invisible=include_invisible,
+            exclude_hwnd=exclude_hwnd,
         )
 
     def list_child_windows(self, parent_hwnd: int) -> list[WindowInfo]:

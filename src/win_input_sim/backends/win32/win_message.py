@@ -218,6 +218,8 @@ class WindowMessageBackend(InputBackend):
             return (x, y)
         if space == CoordSpace.RELATIVE:
             return (self._last_client_pos[0] + x, self._last_client_pos[1] + y)
+        if self._post_message_fn is None:
+            return self.screen_to_client(info.hwnd, x, y)
         return (x - info.client_origin[0], y - info.client_origin[1])
 
     def get_cursor_pos(self) -> tuple[int, int]:
@@ -354,11 +356,13 @@ class WindowMessageBackend(InputBackend):
         title_contains: str | None = None,
         process_name: str | None = None,
         include_invisible: bool = False,
+        exclude_hwnd: int = 0,
     ) -> list[WindowInfo]:
         return win_window.list_windows(
             title_contains=title_contains,
             process_name=process_name,
             include_invisible=include_invisible,
+            exclude_hwnd=exclude_hwnd,
         )
 
     def list_child_windows(self, parent_hwnd: int) -> list[WindowInfo]:

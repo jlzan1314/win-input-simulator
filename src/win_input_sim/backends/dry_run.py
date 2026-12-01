@@ -294,10 +294,13 @@ class DryRunBackend(InputBackend):
         title_contains: str | None = None,
         process_name: str | None = None,
         include_invisible: bool = False,
+        exclude_hwnd: int = 0,
     ) -> list[WindowInfo]:
         result: list[WindowInfo] = []
         for w in self._windows:
             if w.parent_hwnd is not None:
+                continue
+            if exclude_hwnd and w.hwnd == exclude_hwnd:
                 continue
             if not include_invisible and not w.visible:
                 continue

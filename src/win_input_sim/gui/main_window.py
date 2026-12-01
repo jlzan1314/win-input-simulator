@@ -238,10 +238,10 @@ class MainWindow(QMainWindow):
         self.wf_loop_gap_spin.valueChanged.connect(self._on_wf_loop_gap_changed)
         wf_header.addWidget(self.wf_loop_gap_spin)
 
-        self.target_banner_lbl = QLabel("当前 PID：未记录（全局）")
+        self.target_banner_lbl = QLabel("目标窗口：未选择（全局）")
         wf_header.addWidget(self.target_banner_lbl)
 
-        self.jump_settings_btn = QPushButton("去设置选择 PID")
+        self.jump_settings_btn = QPushButton("去设置选择窗口")
         self.jump_settings_btn.clicked.connect(lambda: self.tabs.setCurrentIndex(2))
         wf_header.addWidget(self.jump_settings_btn)
         wf_layout.addLayout(wf_header)
@@ -274,7 +274,7 @@ class MainWindow(QMainWindow):
         )
         self.settings_panel.config_changed.connect(self._sync_config_to_ui)
         self.settings_panel.status_message.connect(self.log)
-        self.tabs.addTab(self.settings_panel, "设置与进程 PID")
+        self.tabs.addTab(self.settings_panel, "设置与目标窗口")
 
         # ---- Bottom Log Console ----
         log_widget = QWidget()
@@ -305,7 +305,7 @@ class MainWindow(QMainWindow):
         else:
             perm_text = f"环境：{status.platform}（Dry-Run 演练）"
         self.perm_badge = QLabel(perm_text)
-        self.target_status_lbl = QLabel("PID：未记录（全局）")
+        self.target_status_lbl = QLabel("目标窗口：未选择（全局）")
         self.version_lbl = QLabel(f"版本：v{__version__}")
         sb.addPermanentWidget(self.target_status_lbl)
         sb.addPermanentWidget(self.version_lbl)
@@ -343,13 +343,18 @@ class MainWindow(QMainWindow):
         self.workflow.delay_policy = config.delay_policy
         self.workflow.failsafe_config = config.failsafe_config
 
+        display = self.settings_panel.selected_window_display()
         summary = (
-            config.default_target.summary()
-            if (config.default_target and not config.default_target.is_empty())
-            else "未记录（全局）"
+            display
+            if display
+            else (
+                config.default_target.summary()
+                if (config.default_target and not config.default_target.is_empty())
+                else "未选择（全局）"
+            )
         )
-        self.target_banner_lbl.setText(f"当前 PID：{summary}")
-        self.target_status_lbl.setText(f"PID：{summary}")
+        self.target_banner_lbl.setText(f"目标窗口：{summary}")
+        self.target_status_lbl.setText(f"目标窗口：{summary}")
         self.property_panel.set_default_target_info(config.default_target)
 
     def _on_dry_run_toggled(self, checked: bool) -> None:
