@@ -134,11 +134,17 @@ def emit_result(
     human_text: str | None = None,
 ) -> None:
     if as_json:
-        typer.echo(json.dumps(payload, ensure_ascii=False))
+        text = json.dumps(payload, ensure_ascii=False)
+        try:
+            typer.echo(text)
+        except UnicodeEncodeError:
+            typer.echo(json.dumps(payload, ensure_ascii=True))
     else:
-        typer.echo(
-            human_text if human_text is not None else json.dumps(payload, ensure_ascii=False)
-        )
+        text = human_text if human_text is not None else json.dumps(payload, ensure_ascii=False)
+        try:
+            typer.echo(text)
+        except UnicodeEncodeError:
+            typer.echo(text.encode("utf-8", errors="replace").decode("ascii", errors="replace"))
 
 
 def exit_with_error(exc: Exception, *, as_json: bool) -> None:
