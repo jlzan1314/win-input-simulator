@@ -135,3 +135,29 @@ def test_dry_run_backend_records_events_and_resolves_windows() -> None:
             MouseButton.LEFT,
             target=WindowTarget(process_name="cmd.exe"),
         )
+
+
+def test_list_processes_and_pid_only_target_no_openprocess() -> None:
+    backend = DryRunBackend()
+    procs = backend.list_processes()
+    assert len(procs) >= 3
+    pids = {p.pid for p in procs}
+    assert all(pid > 0 for pid in pids)
+
+    pid_target = WindowTarget(pid=procs[0].pid)
+    assert pid_target.summary() == f"pid={procs[0].pid}"
+    resolved = backend.resolve_window(pid_target)
+    assert resolved.pid == procs[0].pid
+
+    # Ensure win32 window module uses Toolhelp32 snapshot instead of OpenProcess/UIPI probing
+    win_src = (
+        Path(__file__).resolve().parents[2]
+        / "src"
+        / "win_input_sim"
+        / "backends"
+        / "win32"
+        / "window.py"
+    ).read_text(encoding="utf-8")
+    assert "kernel32.OpenProcess" not in win_src
+    assert "check_uipi_conflict" not in win_src
+    assert "CreateToolhelp32Snapshot" in win_src

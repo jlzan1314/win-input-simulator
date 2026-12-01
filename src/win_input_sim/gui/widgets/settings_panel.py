@@ -2,8 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -35,16 +34,15 @@ from win_input_sim.core.models import (
     DelayPolicy,
     FailsafeConfig,
     InputMode,
-    WindowInfo,
+    ProcessInfo,
     WindowTarget,
 )
 
 
 class SettingsPanel(QWidget):
-    """User-friendly scrollable settings panel with double-click window binding & auto-save."""
+    """Scrollable settings panel: read-only process refresh + PID recording only."""
 
     config_changed = Signal(object)  # AppConfig
-    pick_window_requested = Signal()
     status_message = Signal(str)
 
     def __init__(
@@ -59,16 +57,18 @@ class SettingsPanel(QWidget):
         self.backend = backend
         self.config = config.model_copy(deep=True)
         self.config_path = config_path
-        self._windows: list[WindowInfo] = []
-        self._selected_window: WindowInfo | None = None
+        self._processes: list[ProcessInfo] = []
+        self._recorded_pid_name: str = ""
         self._bound_target: WindowTarget | None = (
-            config.default_target.model_copy(deep=True) if config.default_target else None
+            WindowTarget(pid=config.default_target.pid)
+            if (config.default_target is not None and config.default_target.pid is not None)
+            else None
         )
         self._loading = False
 
         self._build_ui()
         self._load_config_into_widgets()
-        self.refresh_windows()
+        self.refresh_processes()
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
@@ -109,93 +109,74 @@ class SettingsPanel(QWidget):
         admin_layout.addWidget(self.relaunch_admin_btn)
         root.addWidget(admin_card)
 
-        # ---- 2. Target Window Selector Card ----
-        win_group = QGroupBox("1. 选择要控制的目标窗口（双击列表任意一行即可绑定）")
-        win_layout = QVBoxLayout(win_group)
-        win_layout.setSpacing(8)
+        # ---- 2. Process List & PID Record Card (read-only snapshot, zero probing) ----
+        proc_group = QGroupBox(
+            "1. 进程列表与 PID 记录（仅只读刷新进程列表并记录 PID，不做探测、高亮或绑定）"
+        )
+        proc_layout = QVBoxLayout(proc_group)
+        proc_layout.setSpacing(8)
 
-        # Current bound target summary banner
+        # Current recorded PID summary banner + manual PID input
         self.bound_banner = QFrame()
         self.bound_banner.setProperty("card", "banner_neutral")
         banner_row = QHBoxLayout(self.bound_banner)
-        self.bound_summary_lbl = QLabel("当前目标窗口：未绑定（全局屏幕模式）")
+        self.bound_summary_lbl = QLabel("当前 PID：未记录（全局模式）")
         self.bound_summary_lbl.setWordWrap(True)
         banner_row.addWidget(self.bound_summary_lbl, 1)
 
-        self.highlight_btn = QPushButton("高亮闪烁确认")
-        self.highlight_btn.setToolTip("在目标窗口外框闪烁红框，确认没有选错窗口")
-        self.highlight_btn.clicked.connect(self._on_highlight_selected)
-        banner_row.addWidget(self.highlight_btn)
+        banner_row.addWidget(QLabel("PID:"))
+        self.pid_spin = QSpinBox()
+        self.pid_spin.setRange(0, 9_999_999)
+        self.pid_spin.setSpecialValueText("未记录")
+        self.pid_spin.setMinimumWidth(110)
+        banner_row.addWidget(self.pid_spin)
 
-        self.test_conn_btn = QPushButton("测试连通性")
-        self.test_conn_btn.clicked.connect(self._on_test_connection)
-        banner_row.addWidget(self.test_conn_btn)
+        self.record_pid_btn = QPushButton("记录 PID")
+        self.record_pid_btn.setProperty("role", "primary")
+        self.record_pid_btn.clicked.connect(self._on_apply_manual_pid)
+        banner_row.addWidget(self.record_pid_btn)
 
-        self.clear_bind_btn = QPushButton("取消绑定")
-        self.clear_bind_btn.clicked.connect(self._on_clear_binding)
+        self.clear_bind_btn = QPushButton("清除 PID")
+        self.clear_bind_btn.clicked.connect(self._on_clear_pid)
         banner_row.addWidget(self.clear_bind_btn)
-        win_layout.addWidget(self.bound_banner)
+        proc_layout.addWidget(self.bound_banner)
 
-        # Search + Refresh + Picker toolbar
+        # Search + Refresh toolbar
         toolbar = QHBoxLayout()
         self.search_edit = QLineEdit()
         self.search_edit.setPlaceholderText(
-            "输入窗口标题或软件名快速筛选（如：记事本、chrome、game）..."
+            "输入进程名或 PID 快速筛选（如：notepad、chrome、1234）..."
         )
         self.search_edit.setClearButtonEnabled(True)
-        self.search_edit.textChanged.connect(self._apply_window_filter)
+        self.search_edit.textChanged.connect(self._apply_process_filter)
         toolbar.addWidget(self.search_edit, 1)
 
-        self.refresh_btn = QPushButton("↻ 刷新列表")
-        self.refresh_btn.clicked.connect(self.refresh_windows)
+        self.refresh_btn = QPushButton("↻ 刷新进程列表")
+        self.refresh_btn.clicked.connect(self.refresh_processes)
         toolbar.addWidget(self.refresh_btn)
+        proc_layout.addLayout(toolbar)
 
-        self.pick_btn = QPushButton("⌖ 准星直接点选")
-        self.pick_btn.setProperty("role", "primary")
-        self.pick_btn.clicked.connect(self.pick_window_requested.emit)
-        toolbar.addWidget(self.pick_btn)
-        win_layout.addLayout(toolbar)
-
-        # Running windows table
-        self.window_table = QTableWidget(0, 7)
-        self.window_table.setHorizontalHeaderLabels(
-            ["窗口标题", "程序名", "PID", "类名", "HWND", "客户区尺寸", "权限状态"]
+        # Running processes table (PID + Name only)
+        self.process_table = QTableWidget(0, 2)
+        self.window_table = self.process_table
+        self.process_table.setHorizontalHeaderLabels(["PID", "进程名"])
+        self.process_table.setAlternatingRowColors(True)
+        self.process_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.process_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.process_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.process_table.verticalHeader().setVisible(False)
+        self.process_table.horizontalHeader().setSectionResizeMode(
+            0, QHeaderView.ResizeMode.ResizeToContents
         )
-        self.window_table.setAlternatingRowColors(True)
-        self.window_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.window_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.window_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.window_table.verticalHeader().setVisible(False)
-        self.window_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self.window_table.itemSelectionChanged.connect(self._on_table_selection_changed)
-        self.window_table.cellDoubleClicked.connect(self._on_table_double_clicked)
-        self.window_table.setMinimumHeight(200)
-        win_layout.addWidget(self.window_table)
+        self.process_table.horizontalHeader().setSectionResizeMode(
+            1, QHeaderView.ResizeMode.Stretch
+        )
+        self.process_table.cellClicked.connect(self._on_table_row_selected)
+        self.process_table.cellDoubleClicked.connect(self._on_table_row_selected)
+        self.process_table.setMinimumHeight(200)
+        proc_layout.addWidget(self.process_table)
 
-        # Bind action & simple options row
-        bind_row = QHBoxLayout()
-        self.bind_btn = QPushButton("✓ 绑定选中窗口")
-        self.bind_btn.setProperty("role", "primary")
-        self.bind_btn.clicked.connect(self._on_bind_selected)
-        bind_row.addWidget(self.bind_btn)
-
-        self.auto_rebind_chk = QCheckBox("软件重启后自动重绑（推荐）")
-        self.auto_rebind_chk.setToolTip("按程序名+类名+标题匹配，目标窗口重启后无需重新选择")
-        self.auto_rebind_chk.toggled.connect(self._on_auto_save)
-        bind_row.addWidget(self.auto_rebind_chk)
-
-        bind_row.addStretch(1)
-
-        bind_row.addWidget(QLabel("子控件:"))
-        self.child_combo = QComboBox()
-        self.child_combo.setMinimumWidth(160)
-        bind_row.addWidget(self.child_combo)
-
-        self.include_invisible_chk = QCheckBox("显示隐藏窗口")
-        self.include_invisible_chk.toggled.connect(self.refresh_windows)
-        bind_row.addWidget(self.include_invisible_chk)
-        win_layout.addLayout(bind_row)
-        root.addWidget(win_group)
+        root.addWidget(proc_group)
 
         # ---- 3. Input Mode & Timing Presets Card ----
         mode_group = QGroupBox("2. 默认模拟方式与节奏设置（修改后自动生效）")
@@ -203,17 +184,17 @@ class SettingsPanel(QWidget):
         mode_layout.setSpacing(8)
 
         self.mode_btn_group = QButtonGroup(self)
-        self.radio_message = QRadioButton(
-            "后台窗口消息模式（推荐：直接向选中窗口发消息，不抢占你的鼠标）"
-        )
         self.radio_system = QRadioButton(
-            "系统真实模拟模式（移动真实鼠标光标并模拟系统输入，兼容所有游戏与现代应用）"
+            "系统真实模拟模式（移动真实鼠标并发送标准系统键鼠输入，不操作目标进程）"
+        )
+        self.radio_message = QRadioButton(
+            "后台窗口消息模式（按已记录的 PID 查找窗口并发送标准窗口消息）"
         )
         self.radio_dry = QRadioButton("演练预览模式（Dry-Run，不产生真实点击，仅记录日志）")
-        self.mode_btn_group.addButton(self.radio_message)
         self.mode_btn_group.addButton(self.radio_system)
+        self.mode_btn_group.addButton(self.radio_message)
         self.mode_btn_group.addButton(self.radio_dry)
-        for rb in (self.radio_message, self.radio_system, self.radio_dry):
+        for rb in (self.radio_system, self.radio_message, self.radio_dry):
             rb.toggled.connect(self._on_auto_save)
             mode_layout.addWidget(rb)
 
@@ -312,13 +293,19 @@ class SettingsPanel(QWidget):
         self._loading = True
         try:
             self.prompt_admin_chk.setChecked(self.config.prompt_admin_on_startup)
-            self.auto_rebind_chk.setChecked(self.config.auto_rebind_target)
             if self.config.default_mode == InputMode.WINDOW_MESSAGE:
                 self.radio_message.setChecked(True)
             elif self.config.default_mode == InputMode.DRY_RUN:
                 self.radio_dry.setChecked(True)
             else:
                 self.radio_system.setChecked(True)
+
+            pid_val = (
+                self._bound_target.pid
+                if (self._bound_target is not None and self._bound_target.pid is not None)
+                else 0
+            )
+            self.pid_spin.setValue(pid_val)
 
             self.speed_spin.setValue(self.config.delay_policy.speed_scale)
             self.step_gap_spin.setValue(self.config.delay_policy.step_gap_ms)
@@ -330,215 +317,98 @@ class SettingsPanel(QWidget):
             )
             self.rec_pause_hk_combo.setCurrentText(self.config.failsafe_config.record_pause_hotkey)
             self.corner_failsafe_chk.setChecked(self.config.failsafe_config.corner_failsafe)
-            self._update_bound_label()
+            self._update_pid_label()
         finally:
             self._loading = False
 
-    def _update_bound_label(self) -> None:
-        if self._bound_target is None or self._bound_target.is_empty():
+    def _update_pid_label(self) -> None:
+        if self._bound_target is None or self._bound_target.pid is None:
             self.bound_banner.setProperty("card", "banner_neutral")
             self.bound_summary_lbl.setText(
-                "<b>未绑定目标窗口</b>　当前为全局屏幕模式，可在下方列表双击任意窗口进行绑定。"
+                "<b>未记录 PID</b>　当前为全局模式，点击下方进程行或输入 PID 即可记录。"
             )
             self.clear_bind_btn.setEnabled(False)
         else:
             self.bound_banner.setProperty("card", "banner_ok")
+            name_suffix = f"（{self._recorded_pid_name}）" if self._recorded_pid_name else ""
             self.bound_summary_lbl.setText(
-                f"<b>✓ 已绑定默认目标窗口：</b>{self._bound_target.summary()}"
+                f"<b>✓ 已记录 PID：</b>{self._bound_target.pid}{name_suffix}"
             )
             self.clear_bind_btn.setEnabled(True)
-        # Re-polish QFrame so dynamic QSS card property takes effect immediately
         self.bound_banner.style().unpolish(self.bound_banner)
         self.bound_banner.style().polish(self.bound_banner)
 
-    def refresh_windows(self) -> None:
+    def refresh_processes(self) -> None:
         try:
-            self._windows = self.backend.list_windows(
-                include_invisible=self.include_invisible_chk.isChecked()
-            )
-            self._apply_window_filter()
-            self.status_message.emit(f"已刷新窗口列表：共 {len(self._windows)} 个窗口")
+            self._processes = self.backend.list_processes()
+            if self._bound_target is not None and self._bound_target.pid is not None:
+                matched = next(
+                    (p for p in self._processes if p.pid == self._bound_target.pid),
+                    None,
+                )
+                self._recorded_pid_name = matched.name if matched is not None else ""
+                self._update_pid_label()
+            self._apply_process_filter()
+            self.status_message.emit(f"已刷新进程列表：共 {len(self._processes)} 个进程")
         except Exception as exc:
-            self.status_message.emit(f"刷新窗口列表失败：{exc}")
+            self.status_message.emit(f"刷新进程列表失败：{exc}")
 
-    def _apply_window_filter(self) -> None:
+    # Backward-compatible alias
+    refresh_windows = refresh_processes
+
+    def _apply_process_filter(self) -> None:
         kw = self.search_edit.text().strip().lower()
         filtered = [
-            w
-            for w in self._windows
-            if not kw
-            or kw in w.title.lower()
-            or kw in w.process_name.lower()
-            or kw in w.class_name.lower()
-            or kw in hex(w.hwnd).lower()
+            p for p in self._processes if not kw or kw in p.name.lower() or kw in str(p.pid)
         ]
-        self.window_table.setRowCount(len(filtered))
-        for row, w in enumerate(filtered):
-            if w.uipi_blocked:
-                uipi_txt = "⚠ 需管理员"
-            elif w.is_elevated is True:
-                uipi_txt = "管理员"
-            elif w.is_elevated is False:
-                uipi_txt = "✓ 正常"
-            else:
-                uipi_txt = "纯窗口消息"
-            cells = [
-                w.title or "(无标题)",
-                w.process_name or "-",
-                str(w.pid),
-                w.class_name,
-                hex(w.hwnd),
-                f"{w.client_width}×{w.client_height}",
-                uipi_txt,
-            ]
-            for col, text in enumerate(cells):
-                item = QTableWidgetItem(text)
-                if col == 0:
-                    item.setData(Qt.ItemDataRole.UserRole, w)
-                if w.uipi_blocked:
-                    item.setBackground(QColor("#fffbeb"))
-                self.window_table.setItem(row, col, item)
+        self.process_table.setRowCount(len(filtered))
+        for row, proc in enumerate(filtered):
+            pid_item = QTableWidgetItem(str(proc.pid))
+            pid_item.setData(Qt.ItemDataRole.UserRole, proc)
+            name_item = QTableWidgetItem(proc.name or "-")
+            self.process_table.setItem(row, 0, pid_item)
+            self.process_table.setItem(row, 1, name_item)
 
-    def _on_table_selection_changed(self) -> None:
-        rows = self.window_table.selectionModel().selectedRows()
-        if not rows:
-            self._selected_window = None
-            return
-        item = self.window_table.item(rows[0].row(), 0)
+    def _on_table_row_selected(self, row: int, _col: int) -> None:
+        item = self.process_table.item(row, 0)
         if item is None:
             return
-        win = item.data(Qt.ItemDataRole.UserRole)
-        if isinstance(win, WindowInfo):
-            self._selected_window = win
-            self._populate_children(win.hwnd)
+        proc = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(proc, ProcessInfo):
+            self.record_pid(proc.pid, proc.name)
 
-    def _on_table_double_clicked(self, row: int, _col: int) -> None:
-        item = self.window_table.item(row, 0)
-        if item is None:
+    def _on_apply_manual_pid(self) -> None:
+        pid = int(self.pid_spin.value())
+        if pid <= 0:
+            self._on_clear_pid()
             return
-        win = item.data(Qt.ItemDataRole.UserRole)
-        if isinstance(win, WindowInfo):
-            self._selected_window = win
-            self._populate_children(win.hwnd)
-            self._on_bind_selected()
+        matched = next((p for p in self._processes if p.pid == pid), None)
+        self.record_pid(pid, matched.name if matched is not None else "")
 
-    def _populate_children(self, parent_hwnd: int) -> None:
-        self.child_combo.clear()
-        self.child_combo.addItem("主窗口本身（默认）", None)
-        try:
-            for c in self.backend.list_child_windows(parent_hwnd):
-                label = f"{c.class_name} ({hex(c.hwnd)})"
-                if c.title:
-                    label += f" - {c.title}"
-                self.child_combo.addItem(label, c.class_name)
-        except Exception:
-            pass
-
-    def select_window_info(self, win: WindowInfo) -> None:
-        """Programmatically select and bind a window (called by picker or tests)."""
-        self._selected_window = win
-        self._populate_children(win.hwnd)
-        self._on_bind_selected()
-
-    def _on_bind_selected(self) -> None:
-        if self._selected_window is None:
-            QMessageBox.information(self, "提示", "请先在窗口列表中点击或双击选择一个目标窗口。")
+    def record_pid(self, pid: int, name: str = "") -> None:
+        """Record a process PID without opening, probing, or binding to the process."""
+        if pid <= 0:
+            self._on_clear_pid()
             return
-        win = self._selected_window
-        child_cls = self.child_combo.currentData()
-        keep_hwnd = not self.auto_rebind_chk.isChecked()
-        target = WindowTarget(
-            hwnd=win.hwnd if keep_hwnd else None,
-            title_contains=win.title or None,
-            class_name=win.class_name or None,
-            process_name=win.process_name or None,
-            child_path=[child_cls] if child_cls else [],
-        )
-        self._bound_target = target
-        self._update_bound_label()
+        self._bound_target = WindowTarget(pid=int(pid))
+        self._recorded_pid_name = name
+        self.pid_spin.blockSignals(True)
+        self.pid_spin.setValue(int(pid))
+        self.pid_spin.blockSignals(False)
+        self._update_pid_label()
         self.save_settings()
-        self.status_message.emit(f"✓ 已绑定默认目标窗口：{target.summary()}")
+        suffix = f" ({name})" if name else ""
+        self.status_message.emit(f"✓ 已记录 PID：{pid}{suffix}")
 
-    def _on_clear_binding(self) -> None:
+    def _on_clear_pid(self) -> None:
         self._bound_target = None
-        self._update_bound_label()
+        self._recorded_pid_name = ""
+        self.pid_spin.blockSignals(True)
+        self.pid_spin.setValue(0)
+        self.pid_spin.blockSignals(False)
+        self._update_pid_label()
         self.save_settings()
-        self.status_message.emit("已取消默认目标窗口绑定")
-
-    def _on_highlight_selected(self) -> None:
-        info = self._selected_window
-        if info is None and self._bound_target is not None:
-            try:
-                info = self.backend.resolve_window(self._bound_target)
-            except Exception:
-                info = None
-        if info is None:
-            QMessageBox.information(self, "提示", "请先在列表中选中或绑定一个窗口。")
-            return
-        # Refresh latest window rect using read-only user32 GetWindowRect (no GetWindowDC)
-        try:
-            info = self.backend.resolve_window(WindowTarget(hwnd=info.hwnd))
-        except Exception:
-            pass
-        left, top, right, bottom = info.rect
-        w = max(0, right - left)
-        h = max(0, bottom - top)
-        if w <= 0 or h <= 0:
-            self.status_message.emit("目标窗口已最小化或无有效区域，无法显示红框提示")
-            return
-        self._show_overlay_highlight(left, top, w, h, duration_ms=700)
-        self.status_message.emit(
-            f"已叠加独立红框提示窗口 {hex(info.hwnd)} ({left}, {top}, {w}×{h})"
-        )
-
-    def _show_overlay_highlight(
-        self, x: int, y: int, width: int, height: int, *, duration_ms: int = 700
-    ) -> None:
-        """Show a transient click-through Qt border owned by this app (never calls GetWindowDC)."""
-
-        class _HighlightOverlay(QWidget):
-            def paintEvent(self, _event) -> None:  # noqa: N802
-                painter = QPainter(self)
-                pen = QPen(QColor("#dc2626"), 4)
-                painter.setPen(pen)
-                painter.setBrush(Qt.BrushStyle.NoBrush)
-                painter.drawRect(2, 2, max(1, self.width() - 4), max(1, self.height() - 4))
-
-        overlay = _HighlightOverlay()
-        overlay.setWindowFlags(
-            Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint
-            | Qt.WindowType.Tool
-            | Qt.WindowType.WindowDoesNotAcceptFocus
-            | Qt.WindowType.WindowTransparentForInput
-        )
-        overlay.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        overlay.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        overlay.setGeometry(x, y, width, height)
-        overlay.show()
-        self._active_overlay = overlay
-        QTimer.singleShot(duration_ms, overlay.close)
-
-    def _on_test_connection(self) -> None:
-        target = self._bound_target
-        if target is None or target.is_empty():
-            if self._selected_window is not None:
-                target = self._selected_window.to_target(keep_hwnd=True)
-            else:
-                QMessageBox.information(self, "提示", "请先选中或绑定一个目标窗口。")
-                return
-        try:
-            res = self.backend.test_window_connection(target)
-            if res.get("ok"):
-                msg = f"✓ 连通正常：HWND={hex(res['hwnd'])}，程序={res['process_name']}"
-            else:
-                msg = (
-                    "⚠ 目标窗口被 UIPI 保护拦截（请点击顶部「以管理员身份重启」）："
-                    f"HWND={hex(res['hwnd'])}"
-                )
-            self.status_message.emit(msg)
-        except Exception as exc:
-            self.status_message.emit(f"连通性测试失败：{exc}")
+        self.status_message.emit("已清除记录的 PID（切换回全局模式）")
 
     def _on_relaunch_admin(self) -> None:
         if relaunch_as_admin():
@@ -565,6 +435,7 @@ class SettingsPanel(QWidget):
 
     def _on_reset_defaults(self) -> None:
         self._bound_target = None
+        self._recorded_pid_name = ""
         self.config = AppConfig()
         self._load_config_into_widgets()
         self.save_settings()
@@ -574,7 +445,7 @@ class SettingsPanel(QWidget):
         return AppConfig(
             default_mode=self._selected_mode(),
             default_target=self._bound_target,
-            auto_rebind_target=self.auto_rebind_chk.isChecked(),
+            auto_rebind_target=self.config.auto_rebind_target,
             prompt_admin_on_startup=self.prompt_admin_chk.isChecked(),
             log_level=self.config.log_level,
             delay_policy=DelayPolicy(

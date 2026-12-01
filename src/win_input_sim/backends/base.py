@@ -11,6 +11,7 @@ from win_input_sim.core.models import (
     InputMode,
     MouseButton,
     Point,
+    ProcessInfo,
     ScrollOrientation,
     WindowInfo,
     WindowStateCondition,
@@ -161,6 +162,16 @@ class InputBackend(ABC):
         process_name: str | None = None,
         include_invisible: bool = False,
     ) -> list[WindowInfo]: ...
+
+    def list_processes(self) -> list[ProcessInfo]:
+        seen: dict[int, str] = {}
+        for w in self.list_windows(include_invisible=True):
+            if w.pid > 0 and w.pid not in seen:
+                seen[w.pid] = w.process_name
+        return [
+            ProcessInfo(pid=pid, name=name)
+            for pid, name in sorted(seen.items(), key=lambda kv: (kv[1].casefold(), kv[0]))
+        ]
 
     @abstractmethod
     def list_child_windows(self, parent_hwnd: int) -> list[WindowInfo]: ...

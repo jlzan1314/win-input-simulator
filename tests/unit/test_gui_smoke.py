@@ -7,6 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication, QComboBox
 
+from win_input_sim import __version__
 from win_input_sim.backends.win32.uac import AdminStatus
 from win_input_sim.core.config import load_app_config
 from win_input_sim.core.models import ClickStep, InputMode, KeyStep, MouseButton
@@ -46,11 +47,24 @@ def test_main_window_friendly_settings_visual_editor_and_templates(tmp_path: Pat
     cfg_path = tmp_path / "app_config.json"
 
     win = MainWindow(dry_run=True, config_path=cfg_path)
-    # 1. Verify settings panel populated mock windows
-    assert win.settings_panel.window_table.rowCount() >= 3
+    # 0. Verify version info is shown in both window title and status bar
+    assert f"v{__version__}" in win.windowTitle()
+    assert f"v{__version__}" in win.version_lbl.text()
 
-    # 2. Double-click first window row in Settings to immediately bind & auto-save
-    win.settings_panel._on_table_double_clicked(0, 0)
+    # 1. Verify settings panel only lists processes (PID + name) with no probe/bind buttons
+    assert win.settings_panel.process_table.columnCount() == 2
+    assert win.settings_panel.process_table.rowCount() >= 3
+    for removed_attr in ("highlight_btn", "test_conn_btn", "pick_btn", "bind_btn", "child_combo"):
+        assert not hasattr(win.settings_panel, removed_attr)
+
+    # 2. Click notepad.exe row in Settings to record PID only & auto-save
+    notepad_row = next(
+        r
+        for r in range(win.settings_panel.process_table.rowCount())
+        if win.settings_panel.process_table.item(r, 1).text() == "notepad.exe"
+    )
+    first_pid = int(win.settings_panel.process_table.item(notepad_row, 0).text())
+    win.settings_panel._on_table_row_selected(notepad_row, 0)
     app.processEvents()
 
     # 3. Switch mode radio to WINDOW_MESSAGE & speed to 2.0x -> auto-saved
@@ -60,10 +74,20 @@ def test_main_window_friendly_settings_visual_editor_and_templates(tmp_path: Pat
 
     reloaded = load_app_config(cfg_path)
     assert reloaded.default_target is not None
-    assert reloaded.default_target.process_name == "notepad.exe"
+    assert reloaded.default_target.pid == first_pid
+    assert reloaded.default_target.hwnd is None
+    assert reloaded.default_target.process_name is None
     assert reloaded.default_mode == InputMode.WINDOW_MESSAGE
     assert reloaded.delay_policy.speed_scale == 2.0
-    assert "notepad.exe" in win.target_status_lbl.text()
+    assert f"pid={first_pid}" in win.target_status_lbl.text()
+
+    # Clear PID returns to global mode
+    win.settings_panel._on_clear_pid()
+    app.processEvents()
+    assert load_app_config(cfg_path).default_target is None
+    # Restore PID so dry-run WINDOW_MESSAGE workflow below can resolve its mock target
+    win.settings_panel.record_pid(first_pid)
+    app.processEvents()
 
     # 4. Load quick-start template and verify visual PropertyPanel loads without showing JSON
     win.load_preset_template("click_and_type")

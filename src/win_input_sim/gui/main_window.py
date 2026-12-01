@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from win_input_sim import __version__
 from win_input_sim.backends.base import InputBackend
 from win_input_sim.backends.factory import create_backend
 from win_input_sim.backends.win32.hook_recorder import Win32HookRecorder
@@ -46,7 +47,6 @@ from win_input_sim.core.models import (
     TypeTextStep,
     WaitStep,
     WaitWindowStep,
-    WindowInfo,
     Workflow,
 )
 from win_input_sim.gui.widgets.property_panel import PropertyPanel
@@ -83,7 +83,7 @@ class MainWindow(QMainWindow):
         parent=None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("win-input-simulator (win-sim) - 键鼠模拟、录制与流程编排")
+        self.setWindowTitle(f"win-input-simulator v{__version__} - 键鼠模拟、录制与流程编排")
         self.resize(1180, 780)
 
         self.dry_run = dry_run or (sys.platform != "win32")
@@ -189,10 +189,6 @@ class MainWindow(QMainWindow):
         self.record_btn.clicked.connect(self.start_recording_dialog)
         tb.addWidget(self.record_btn)
 
-        self.picker_btn = QPushButton("⌖ 拾取窗口/坐标")
-        self.picker_btn.clicked.connect(self.open_window_picker)
-        tb.addWidget(self.picker_btn)
-
         self.dry_run_chk = QCheckBox("演练模式 (Dry-Run)")
         self.dry_run_chk.setChecked(self.dry_run)
         self.dry_run_chk.toggled.connect(self._on_dry_run_toggled)
@@ -242,10 +238,10 @@ class MainWindow(QMainWindow):
         self.wf_loop_gap_spin.valueChanged.connect(self._on_wf_loop_gap_changed)
         wf_header.addWidget(self.wf_loop_gap_spin)
 
-        self.target_banner_lbl = QLabel("默认目标窗口：未绑定")
+        self.target_banner_lbl = QLabel("当前 PID：未记录（全局）")
         wf_header.addWidget(self.target_banner_lbl)
 
-        self.jump_settings_btn = QPushButton("去设置界面选择窗口")
+        self.jump_settings_btn = QPushButton("去设置选择 PID")
         self.jump_settings_btn.clicked.connect(lambda: self.tabs.setCurrentIndex(2))
         wf_header.addWidget(self.jump_settings_btn)
         wf_layout.addLayout(wf_header)
@@ -270,16 +266,15 @@ class MainWindow(QMainWindow):
         self.schedule_panel.status_message.connect(self.log)
         self.tabs.addTab(self.schedule_panel, "定时任务")
 
-        # ---- Tab 3: Settings & Target Window Selection ----
+        # ---- Tab 3: Settings & Process PID ----
         self.settings_panel = SettingsPanel(
             self.probe_backend,
             self.config,
             config_path=self.config_path,
         )
         self.settings_panel.config_changed.connect(self._sync_config_to_ui)
-        self.settings_panel.pick_window_requested.connect(self.open_window_picker)
         self.settings_panel.status_message.connect(self.log)
-        self.tabs.addTab(self.settings_panel, "设置与目标窗口")
+        self.tabs.addTab(self.settings_panel, "设置与进程 PID")
 
         # ---- Bottom Log Console ----
         log_widget = QWidget()
@@ -310,8 +305,10 @@ class MainWindow(QMainWindow):
         else:
             perm_text = f"环境：{status.platform}（Dry-Run 演练）"
         self.perm_badge = QLabel(perm_text)
-        self.target_status_lbl = QLabel("目标窗口：未绑定")
+        self.target_status_lbl = QLabel("PID：未记录（全局）")
+        self.version_lbl = QLabel(f"版本：v{__version__}")
         sb.addPermanentWidget(self.target_status_lbl)
+        sb.addPermanentWidget(self.version_lbl)
         sb.addWidget(self.perm_badge)
 
     def log(self, message: str) -> None:
@@ -349,10 +346,10 @@ class MainWindow(QMainWindow):
         summary = (
             config.default_target.summary()
             if (config.default_target and not config.default_target.is_empty())
-            else "未绑定"
+            else "未记录（全局）"
         )
-        self.target_banner_lbl.setText(f"默认目标窗口：{summary}")
-        self.target_status_lbl.setText(f"目标窗口：{summary}")
+        self.target_banner_lbl.setText(f"当前 PID：{summary}")
+        self.target_status_lbl.setText(f"PID：{summary}")
         self.property_panel.set_default_target_info(config.default_target)
 
     def _on_dry_run_toggled(self, checked: bool) -> None:
@@ -676,14 +673,8 @@ class MainWindow(QMainWindow):
 
     def open_window_picker(self) -> None:
         dlg = WindowPickerDialog(self.probe_backend, parent=self)
-        dlg.window_picked.connect(self._on_window_picked)
         dlg.coord_picked.connect(self._on_coord_picked)
         dlg.exec()
-
-    def _on_window_picked(self, win: WindowInfo) -> None:
-        self.settings_panel.select_window_info(win)
-        self.tabs.setCurrentIndex(2)
-        self.log(f"准星已回填目标窗口：{win.title or hex(win.hwnd)} ({win.process_name})")
 
     def _on_coord_picked(self, x: int, y: int, space: CoordSpace) -> None:
         self.property_panel.set_picked_point(x, y, space=space)

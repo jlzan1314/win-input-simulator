@@ -213,9 +213,9 @@ class PropertyPanel(QWidget):
         self.mode_combo.currentIndexChanged.connect(self._on_visual_changed)
         cform.addRow("输入模式:", self.mode_combo)
 
-        self.target_hint_lbl = QLabel("跟随设置界面的目标窗口")
+        self.target_hint_lbl = QLabel("未记录（全局）")
         self.target_hint_lbl.setWordWrap(True)
-        cform.addRow("目标窗口:", self.target_hint_lbl)
+        cform.addRow("记录 PID:", self.target_hint_lbl)
 
         delay_row = QHBoxLayout()
         self.delay_before_spin = QSpinBox()
@@ -257,7 +257,7 @@ class PropertyPanel(QWidget):
 
     def set_default_target_info(self, target: WindowTarget | None) -> None:
         self._default_target_summary = (
-            target.summary() if (target and not target.is_empty()) else "未绑定（全局屏幕）"
+            target.summary() if (target and not target.is_empty()) else "未记录（全局）"
         )
         if self._step is not None and (self._step.target is None or self._step.target.is_empty()):
             self.target_hint_lbl.setText(f"跟随设置：{self._default_target_summary}")

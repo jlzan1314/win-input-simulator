@@ -121,9 +121,20 @@ class WindowTarget(BaseModel):
             parts.append(f"class={self.class_name}")
         if self.hwnd is not None:
             parts.append(f"hwnd=0x{self.hwnd:X}")
+        if self.pid is not None:
+            parts.append(f"pid={self.pid}")
         if self.child_path:
             parts.append("child=" + "/".join(self.child_path))
-        return ", ".join(parts) if parts else "<未指定窗口>"
+        return ", ".join(parts) if parts else "<未指定>"
+
+
+class ProcessInfo(BaseModel):
+    """Read-only snapshot entry of a running process (PID + image name)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    pid: int
+    name: str = ""
 
 
 class WindowInfo(BaseModel):

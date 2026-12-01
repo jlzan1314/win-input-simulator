@@ -53,6 +53,7 @@ from win_input_sim.core.models import (
     InputMode,
     MouseButton,
     Point,
+    ProcessInfo,
     ScrollOrientation,
     WindowInfo,
     WindowTarget,
@@ -342,6 +343,9 @@ class SendInputBackend(InputBackend):
                     build_keyboard_input(vk, down=False, scan_code=scan, use_scancode=True),
                 ]
             )
+
+    def list_processes(self) -> list[ProcessInfo]:
+        return win_window.list_processes()
 
     def list_windows(
         self,
