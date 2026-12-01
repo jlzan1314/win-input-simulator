@@ -51,11 +51,15 @@ def test_main_window_friendly_settings_visual_editor_and_templates(tmp_path: Pat
     assert win.windowTitle() == f"点击器 v{__version__}"
     assert f"v{__version__}" in win.version_lbl.text()
 
-    # 1. Settings lists visible windows (Title/PID/HWND) with no probe/bind buttons
+    # 1. Settings does NOT auto-scan on startup; manual refresh populates visible windows
     assert win.settings_panel.process_table.columnCount() == 3
-    assert win.settings_panel.process_table.rowCount() >= 3
+    assert win.settings_panel.process_table.rowCount() == 0
     for removed_attr in ("highlight_btn", "test_conn_btn", "pick_btn", "bind_btn", "child_combo"):
         assert not hasattr(win.settings_panel, removed_attr)
+
+    win.settings_panel.refresh_btn.click()
+    app.processEvents()
+    assert win.settings_panel.process_table.rowCount() >= 3
 
     # 1b. Search by window title (like click project), multi-keyword, and PID
     win.settings_panel.search_edit.setText("记事本")

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "win-input-simulator"
-version = "0.1.7"
+version = "0.1.8"
 description = "Windows mouse/keyboard input simulator, script recorder, workflow orchestrator, AI-friendly CLI and PySide6 GUI"
 readme = "README.md"
 requires-python = ">=3.11"

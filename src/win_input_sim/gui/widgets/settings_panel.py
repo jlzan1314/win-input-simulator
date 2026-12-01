@@ -72,7 +72,6 @@ class SettingsPanel(QWidget):
         self._loading = False
         self._build_ui()
         self._load_config_into_widgets()
-        self.refresh_windows()
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
@@ -161,7 +160,7 @@ class SettingsPanel(QWidget):
         self.search_edit.textChanged.connect(self._apply_window_filter)
         toolbar.addWidget(self.search_edit, 1)
 
-        self.match_count_lbl = QLabel("0 个窗口")
+        self.match_count_lbl = QLabel("未刷新（手动点刷新）")
         self.match_count_lbl.setProperty("role", "muted")
         toolbar.addWidget(self.match_count_lbl)
 
