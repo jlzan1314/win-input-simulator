@@ -102,9 +102,25 @@ class PythonScriptGenerator:
         ]
 
         body_lines: list[str] = []
-        self._emit_steps(workflow.steps, body_lines, indent="        ")
-        if not body_lines:
-            body_lines.append("        pass")
+        if workflow.loop_count == 0:
+            body_lines.append("        while True:")
+            self._emit_steps(workflow.steps, body_lines, indent="            ")
+            if workflow.loop_gap_ms > 0:
+                body_lines.append(f"            client.wait_ms({workflow.loop_gap_ms})")
+            elif not workflow.steps:
+                body_lines.append("            client.wait_ms(50)")
+        elif workflow.loop_count > 1:
+            body_lines.append(f"        for _round in range({workflow.loop_count}):")
+            self._emit_steps(workflow.steps, body_lines, indent="            ")
+            if workflow.loop_gap_ms > 0:
+                body_lines.append(f"            if _round < {workflow.loop_count - 1}:")
+                body_lines.append(f"                client.wait_ms({workflow.loop_gap_ms})")
+            elif not workflow.steps:
+                body_lines.append("            pass")
+        else:
+            self._emit_steps(workflow.steps, body_lines, indent="        ")
+            if not body_lines:
+                body_lines.append("        pass")
         lines.extend(body_lines)
 
         lines.extend(

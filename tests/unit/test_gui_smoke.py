@@ -137,3 +137,33 @@ def test_selecting_key_and_mouse_button_does_not_crash_and_supports_search(
     assert win.workflow.steps[1].button == MouseButton.RIGHT
 
     win.close()
+
+
+def test_gui_workflow_loop_controls_combo_preset_and_quick_wait(tmp_path: Path) -> None:
+    app = _get_qapp()
+    win = MainWindow(dry_run=True, config_path=tmp_path / "cfg.json")
+
+    # Load combo_loop preset: F1 -> IntervalClick -> Wait -> F12 with loop_count=0 (infinite)
+    win.load_preset_template("combo_loop")
+    app.processEvents()
+    assert len(win.workflow.steps) == 4
+    assert win.workflow.loop_count == 0
+    assert win.wf_loop_spin.value() == 0
+    assert win.workflow.loop_gap_ms == 500
+    assert win.wf_loop_gap_spin.value() == 500
+
+    # Insert a wait step right after step 0 using the "+ 插入间隔" button
+    win.step_editor.list_widget.setCurrentRow(0)
+    win.step_editor.quick_wait_btn.click()
+    app.processEvents()
+    assert len(win.workflow.steps) == 5
+    assert win.workflow.steps[1].type == "wait"
+
+    # Change workflow loop count to 2 and run in dry-run worker
+    win.wf_loop_spin.setValue(2)
+    win.wf_loop_gap_spin.setValue(0)
+    app.processEvents()
+    assert win.workflow.loop_count == 2
+    assert win.workflow.loop_gap_ms == 0
+
+    win.close()

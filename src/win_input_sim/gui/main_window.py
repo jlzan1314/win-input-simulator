@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QSpinBox,
     QSplitter,
     QTabWidget,
     QToolBar,
@@ -35,6 +36,7 @@ from win_input_sim.core.models import (
     DelayDistribution,
     InputMode,
     IntervalClickStep,
+    IntervalKeyStep,
     MouseButton,
     MoveKind,
     MoveProfile,
@@ -137,6 +139,10 @@ class MainWindow(QMainWindow):
         self.template_btn = QPushButton("常用模板 ▾")
         tpl_menu = QMenu(self)
         tpl_menu.addAction(
+            "F1 连按 + 间隔点击 + 延时 + F12 连按（整条流程无限循环）",
+            lambda: self.load_preset_template("combo_loop"),
+        )
+        tpl_menu.addAction(
             "后台窗口间隔连点示例", lambda: self.load_preset_template("interval_click")
         )
         tpl_menu.addAction(
@@ -212,6 +218,29 @@ class MainWindow(QMainWindow):
         self.wf_name_edit = QLineEdit(self.workflow.name)
         self.wf_name_edit.textChanged.connect(self._on_wf_name_changed)
         wf_header.addWidget(self.wf_name_edit, 1)
+
+        wf_header.addWidget(QLabel("流程循环:"))
+        self.wf_loop_spin = QSpinBox()
+        self.wf_loop_spin.setRange(0, 100_000)
+        self.wf_loop_spin.setSpecialValueText("∞ 一直循环")
+        self.wf_loop_spin.setSuffix(" 轮")
+        self.wf_loop_spin.setValue(self.workflow.loop_count)
+        self.wf_loop_spin.setToolTip(
+            "整条流程重复执行的次数；设为 0 表示按顺序执行完所有步骤后"
+            "从第 1 步开始无限循环，直到手动停止或按急停热键"
+        )
+        self.wf_loop_spin.valueChanged.connect(self._on_wf_loop_count_changed)
+        wf_header.addWidget(self.wf_loop_spin)
+
+        wf_header.addWidget(QLabel("轮次间隔:"))
+        self.wf_loop_gap_spin = QSpinBox()
+        self.wf_loop_gap_spin.setRange(0, 86_400_000)
+        self.wf_loop_gap_spin.setSingleStep(100)
+        self.wf_loop_gap_spin.setSuffix(" ms")
+        self.wf_loop_gap_spin.setValue(self.workflow.loop_gap_ms)
+        self.wf_loop_gap_spin.setToolTip("每一轮流程执行完毕后、进入下一轮之前的等待间隔（毫秒）")
+        self.wf_loop_gap_spin.valueChanged.connect(self._on_wf_loop_gap_changed)
+        wf_header.addWidget(self.wf_loop_gap_spin)
 
         self.target_banner_lbl = QLabel("默认目标窗口：未绑定")
         wf_header.addWidget(self.target_banner_lbl)
@@ -333,6 +362,25 @@ class MainWindow(QMainWindow):
     def _on_wf_name_changed(self, text: str) -> None:
         self.workflow.name = text.strip() or "Untitled Workflow"
 
+    def _on_wf_loop_count_changed(self, value: int) -> None:
+        self.workflow.loop_count = int(value)
+
+    def _on_wf_loop_gap_changed(self, value: int) -> None:
+        self.workflow.loop_gap_ms = int(value)
+
+    def _sync_workflow_header(self) -> None:
+        self.wf_name_edit.blockSignals(True)
+        self.wf_name_edit.setText(self.workflow.name)
+        self.wf_name_edit.blockSignals(False)
+
+        self.wf_loop_spin.blockSignals(True)
+        self.wf_loop_spin.setValue(self.workflow.loop_count)
+        self.wf_loop_spin.blockSignals(False)
+
+        self.wf_loop_gap_spin.blockSignals(True)
+        self.wf_loop_gap_spin.setValue(self.workflow.loop_gap_ms)
+        self.wf_loop_gap_spin.blockSignals(False)
+
     def _on_step_selected(self, row: int) -> None:
         step = self.workflow.steps[row] if 0 <= row < len(self.workflow.steps) else None
         self.property_panel.load_step(row, step)
@@ -353,13 +401,47 @@ class MainWindow(QMainWindow):
             failsafe_config=self.config.failsafe_config,
         )
         self._current_file = None
-        self.wf_name_edit.setText(self.workflow.name)
+        self._sync_workflow_header()
         self.step_editor.set_workflow(self.workflow)
         self.log("已创建新流程")
 
     def load_preset_template(self, preset: str) -> None:
-        if preset == "interval_click":
+        loop_count = 1
+        loop_gap_ms = 0
+        if preset == "combo_loop":
             steps: list[Step] = [
+                IntervalKeyStep(
+                    name="按 F1 共 3 次",
+                    key="f1",
+                    interval_ms=300,
+                    hold_ms=40,
+                    count=3,
+                ),
+                IntervalClickStep(
+                    name="左键间隔点击 5 次",
+                    pos=Point(x=200, y=150, space=CoordSpace.WINDOW_CLIENT),
+                    button=MouseButton.LEFT,
+                    interval_ms=500,
+                    jitter_ms=0,
+                    hold_ms=40,
+                    count=5,
+                    compensate_drift=True,
+                ),
+                WaitStep(name="插入固定间隔 1000ms", kind="fixed", ms=1000),
+                IntervalKeyStep(
+                    name="按 F12 共 2 次",
+                    key="f12",
+                    interval_ms=300,
+                    hold_ms=40,
+                    count=2,
+                ),
+            ]
+            name = "按键 + 间隔点击 + 延时 + F12 循环模板"
+            mode = InputMode.WINDOW_MESSAGE
+            loop_count = 0
+            loop_gap_ms = 500
+        elif preset == "interval_click":
+            steps = [
                 WaitWindowStep(name="等待目标窗口就绪", timeout_ms=5000),
                 IntervalClickStep(
                     name="窗口客户区间隔连点 10 次",
@@ -398,13 +480,16 @@ class MainWindow(QMainWindow):
             default_target=self.config.default_target,
             delay_policy=self.config.delay_policy,
             failsafe_config=self.config.failsafe_config,
+            loop_count=loop_count,
+            loop_gap_ms=loop_gap_ms,
             steps=steps,
         )
         self._current_file = None
-        self.wf_name_edit.setText(self.workflow.name)
+        self._sync_workflow_header()
         self.step_editor.set_workflow(self.workflow)
         self.tabs.setCurrentIndex(0)
-        self.log(f"已加载示例模板：{name}（共 {len(steps)} 步）")
+        loop_desc = "∞ 一直循环" if loop_count == 0 else f"{loop_count} 轮"
+        self.log(f"已加载示例模板：{name}（共 {len(steps)} 步，流程循环={loop_desc}）")
 
     def _on_open_workflow(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -415,7 +500,7 @@ class MainWindow(QMainWindow):
         try:
             self.workflow = load_workflow(path)
             self._current_file = Path(path)
-            self.wf_name_edit.setText(self.workflow.name)
+            self._sync_workflow_header()
             self.step_editor.set_workflow(self.workflow)
             self.log(f"已加载方案：{path}（共 {len(self.workflow.steps)} 步）")
         except Exception as exc:
@@ -493,8 +578,9 @@ class MainWindow(QMainWindow):
     def _on_run_finished(self, res: ExecutionResult) -> None:
         self._reset_run_buttons()
         self.log(
-            f"执行完成：status={res.status}, steps={res.steps_executed}, "
-            f"skipped={res.steps_skipped}, elapsed={res.elapsed_ms:.1f}ms"
+            f"执行完成：status={res.status}, rounds={res.rounds_completed}, "
+            f"steps={res.steps_executed}, skipped={res.steps_skipped}, "
+            f"elapsed={res.elapsed_ms:.1f}ms"
         )
 
     def _on_run_failed(self, err: str) -> None:

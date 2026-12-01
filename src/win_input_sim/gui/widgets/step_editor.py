@@ -157,9 +157,15 @@ class StepEditorWidget(QWidget):
             self.template_combo.addItem(label, key)
         top_bar.addWidget(self.template_combo, 1)
 
-        self.add_btn = QPushButton("+ 添加步骤")
+        self.add_btn = QPushButton("+ 插入步骤")
+        self.add_btn.setToolTip("在当前选中步骤之后插入所选动作")
         self.add_btn.clicked.connect(self._on_add_step)
         top_bar.addWidget(self.add_btn)
+
+        self.quick_wait_btn = QPushButton("+ 插入间隔")
+        self.quick_wait_btn.setToolTip("快捷在当前步骤后插入一条 500ms 固定延时")
+        self.quick_wait_btn.clicked.connect(self._on_insert_wait)
+        top_bar.addWidget(self.quick_wait_btn)
         layout.addLayout(top_bar)
 
         self.list_widget = QListWidget()
@@ -218,6 +224,12 @@ class StepEditorWidget(QWidget):
 
     def _on_add_step(self) -> None:
         key = self.template_combo.currentData() or "click"
+        self.insert_step_template(key)
+
+    def _on_insert_wait(self) -> None:
+        self.insert_step_template("wait_fixed")
+
+    def insert_step_template(self, key: str) -> None:
         step = create_default_step(key)
         row = self.list_widget.currentRow()
         insert_idx = len(self.workflow.steps) if row < 0 else row + 1

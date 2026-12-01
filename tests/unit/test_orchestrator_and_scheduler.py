@@ -21,6 +21,7 @@ from win_input_sim.core.models import (
     DelayTrigger,
     HotkeyStep,
     IntervalClickStep,
+    IntervalKeyStep,
     IntervalTrigger,
     LoopStep,
     Point,
@@ -167,3 +168,54 @@ def test_scheduler_cron_interval_and_blocking_runner() -> None:
         assert job.last_status == "completed"
     finally:
         scheduler.stop()
+
+
+def test_workflow_level_loop_and_infinite_loop() -> None:
+    backend = DryRunBackend(clock=VirtualClock())
+    wf = Workflow(
+        name="F1 Click Wait F12 Combo",
+        loop_count=3,
+        loop_gap_ms=50,
+        steps=[
+            IntervalKeyStep(name="F1 x2", key="f1", interval_ms=20, hold_ms=5, count=2),
+            IntervalClickStep(
+                name="Click x2",
+                pos=Point(x=100, y=100),
+                interval_ms=20,
+                hold_ms=5,
+                count=2,
+            ),
+            WaitStep(name="Gap", kind="fixed", ms=30),
+            IntervalKeyStep(name="F12 x1", key="f12", interval_ms=20, hold_ms=5, count=1),
+        ],
+    )
+    engine = WorkflowEngine(backend=backend)
+    res = engine.run(wf)
+    assert res.status == "completed"
+    assert res.rounds_completed == 3
+    assert res.steps_executed == 12
+    f1_downs = [
+        e for e in backend.events if e.action == "key_down" and e.payload.get("key") == "f1"
+    ]
+    f12_downs = [
+        e for e in backend.events if e.action == "key_down" and e.payload.get("key") == "f12"
+    ]
+    assert len(f1_downs) == 6
+    assert len(f12_downs) == 3
+
+    # Infinite workflow loop (loop_count=0) stops cleanly on cancel after >=2 rounds
+    inf_backend = DryRunBackend(clock=VirtualClock())
+    inf_wf = wf.model_copy(update={"loop_count": 0})
+    rounds_seen = 0
+
+    def _on_event(ev) -> None:
+        nonlocal rounds_seen
+        if ev.kind == "workflow_round_done":
+            rounds_seen += 1
+            if rounds_seen >= 2:
+                inf_engine.stop("done_testing")
+
+    inf_engine = WorkflowEngine(backend=inf_backend, on_event=_on_event)
+    with pytest.raises(ExecutionCancelledError):
+        inf_engine.run(inf_wf)
+    assert rounds_seen == 2

@@ -484,6 +484,18 @@ class Workflow(BaseModel):
     default_target: WindowTarget | None = None
     delay_policy: DelayPolicy = Field(default_factory=DelayPolicy)
     failsafe_config: FailsafeConfig = Field(default_factory=FailsafeConfig)
+    loop_count: int = Field(
+        default=1,
+        ge=0,
+        le=100_000,
+        description="Number of times to run the entire workflow; 0 means loop infinitely.",
+    )
+    loop_gap_ms: int = Field(
+        default=0,
+        ge=0,
+        le=86_400_000,
+        description="Delay in ms between workflow loop rounds.",
+    )
     triggers: list[Trigger] = Field(default_factory=list)
     steps: list[Step] = Field(default_factory=list)
 

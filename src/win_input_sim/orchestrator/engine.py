@@ -54,6 +54,7 @@ class ExecutionResult:
     status: str  # "completed" | "cancelled" | "timeout" | "error"
     steps_executed: int = 0
     steps_skipped: int = 0
+    rounds_completed: int = 0
     elapsed_ms: float = 0.0
     error: str | None = None
     released_inputs: int = 0
@@ -145,6 +146,8 @@ class WorkflowEngine:
         timeout_s: float | None = None,
         override_target: WindowTarget | None = None,
         override_mode: InputMode | None = None,
+        loop_count: int | None = None,
+        loop_gap_ms: int | None = None,
     ) -> ExecutionResult:
         """Execute a complete Workflow synchronously (call from worker thread in GUI)."""
         return self._execute_steps(
@@ -154,6 +157,8 @@ class WorkflowEngine:
             timeout_s=timeout_s,
             override_target=override_target,
             override_mode=override_mode,
+            loop_count=workflow.loop_count if loop_count is None else loop_count,
+            loop_gap_ms=workflow.loop_gap_ms if loop_gap_ms is None else loop_gap_ms,
         )
 
     def run_single_step(
@@ -173,6 +178,8 @@ class WorkflowEngine:
             timeout_s=None,
             override_target=override_target,
             override_mode=override_mode,
+            loop_count=1,
+            loop_gap_ms=0,
         )
 
     def _execute_steps(
@@ -184,6 +191,8 @@ class WorkflowEngine:
         timeout_s: float | None,
         override_target: WindowTarget | None,
         override_mode: InputMode | None,
+        loop_count: int = 1,
+        loop_gap_ms: int = 0,
     ) -> ExecutionResult:
         self.control.failsafe = workflow.failsafe_config
         policy: DelayPolicy = workflow.delay_policy
@@ -240,23 +249,56 @@ class WorkflowEngine:
             FOREGROUND_INPUT_LOCK if self._uses_foreground(workflow, steps) else nullcontext()
         )
         counters = {"executed": 0, "skipped": 0}
-        self._emit("workflow_start", workflow, message=f"开始执行流程: {workflow.name}")
+        is_infinite_loop = loop_count == 0
+        total_rounds_label = "∞" if is_infinite_loop else str(loop_count)
+        self._emit(
+            "workflow_start",
+            workflow,
+            message=f"开始执行流程: {workflow.name} (循环={total_rounds_label}次)",
+        )
 
         status = "completed"
         err_msg: str | None = None
         released = 0
+        rounds_completed = 0
 
         try:
             with lock_ctx:
-                self._run_step_list(
-                    workflow,
-                    steps,
-                    get_client=get_client,
-                    default_mode=default_mode,
-                    default_target=default_target,
-                    deadline_s=deadline_s,
-                    counters=counters,
-                )
+                while True:
+                    self.control.wait_if_paused()
+                    self.control.check()
+                    self._check_deadline(clock, deadline_s, "Workflow execution exceeded timeout_s")
+                    if is_infinite_loop or loop_count > 1:
+                        self._emit(
+                            "workflow_round_start",
+                            workflow,
+                            message=(f"开始第 {rounds_completed + 1}/{total_rounds_label} 轮循环"),
+                            round=rounds_completed + 1,
+                        )
+                    self._run_step_list(
+                        workflow,
+                        steps,
+                        get_client=get_client,
+                        default_mode=default_mode,
+                        default_target=default_target,
+                        deadline_s=deadline_s,
+                        counters=counters,
+                    )
+                    rounds_completed += 1
+                    if is_infinite_loop or loop_count > 1:
+                        self._emit(
+                            "workflow_round_done",
+                            workflow,
+                            message=(f"完成第 {rounds_completed}/{total_rounds_label} 轮循环"),
+                            round=rounds_completed,
+                        )
+                    if not is_infinite_loop and rounds_completed >= loop_count:
+                        break
+                    if loop_gap_ms > 0:
+                        primary_client.wait_ms(loop_gap_ms)
+                    elif not steps:
+                        # Avoid busy spinning if an infinite workflow has zero steps
+                        primary_client.wait_ms(50)
         except ExecutionCancelledError as exc:
             if timeout_flag.is_set():
                 status = "timeout"
@@ -290,7 +332,10 @@ class WorkflowEngine:
         self._emit(
             "workflow_done",
             workflow,
-            message=f"流程完成: {workflow.name} (steps={counters['executed']})",
+            message=(
+                f"流程完成: {workflow.name} "
+                f"(rounds={rounds_completed}, steps={counters['executed']})"
+            ),
             elapsed_ms=elapsed_ms,
         )
         return ExecutionResult(
@@ -299,6 +344,7 @@ class WorkflowEngine:
             status=status,
             steps_executed=counters["executed"],
             steps_skipped=counters["skipped"],
+            rounds_completed=rounds_completed,
             elapsed_ms=elapsed_ms,
             error=err_msg,
             released_inputs=released,

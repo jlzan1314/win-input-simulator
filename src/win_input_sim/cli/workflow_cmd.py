@@ -82,6 +82,12 @@ def run_command(
     source: str = typer.Argument(..., help="编排文件路径（.json/.yaml）或 '-' 从 stdin 读取"),
     dry_run: bool = typer.Option(False, "--dry-run", help="无副作用演练模式"),
     speed: float | None = typer.Option(None, "--speed", help="覆盖全局播放倍速（如 2.0）"),
+    loop: int | None = typer.Option(
+        None, "--loop", min=0, help="覆盖整条流程循环次数（0 表示一直循环直到停止或超时）"
+    ),
+    loop_gap_ms: int | None = typer.Option(
+        None, "--loop-gap-ms", min=0, help="覆盖每轮循环结束后的间隔毫秒数"
+    ),
     timeout_s: float | None = typer.Option(None, "--timeout-s", help="总执行超时秒数，防挂死"),
     mode: str | None = typer.Option(None, "--mode", help="覆盖后端模式: system|message"),
     hwnd: str | None = typer.Option(None, "--hwnd", help="覆盖目标窗口 HWND"),
@@ -115,6 +121,8 @@ def run_command(
             timeout_s=timeout_s,
             override_target=explicit_target,
             override_mode=override_mode,
+            loop_count=loop,
+            loop_gap_ms=loop_gap_ms,
         )
         recorded_count = len(backend.events) if isinstance(backend, DryRunBackend) else None
         emit_result(
@@ -123,6 +131,7 @@ def run_command(
                 "workflow_id": res.workflow_id,
                 "workflow_name": res.workflow_name,
                 "status": res.status,
+                "rounds_completed": res.rounds_completed,
                 "steps_executed": res.steps_executed,
                 "steps_skipped": res.steps_skipped,
                 "elapsed_ms": res.elapsed_ms,
@@ -132,8 +141,9 @@ def run_command(
             },
             as_json=as_json,
             human_text=(
-                f"Completed '{res.workflow_name}': executed={res.steps_executed}, "
-                f"skipped={res.steps_skipped}, elapsed={res.elapsed_ms:.1f}ms"
+                f"Completed '{res.workflow_name}': rounds={res.rounds_completed}, "
+                f"executed={res.steps_executed}, skipped={res.steps_skipped}, "
+                f"elapsed={res.elapsed_ms:.1f}ms"
             ),
         )
     except Exception as exc:
