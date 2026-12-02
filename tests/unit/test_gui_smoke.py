@@ -220,3 +220,14 @@ def test_gui_workflow_loop_controls_combo_preset_and_quick_wait(tmp_path: Path) 
     assert win.workflow.loop_gap_ms == 0
 
     win.close()
+
+
+def test_theme_includes_explicit_spinbox_and_combobox_arrows() -> None:
+    assert "QSpinBox::up-button" in FLUENT_LIGHT_QSS
+    assert "QSpinBox::down-button" in FLUENT_LIGHT_QSS
+    assert "QSpinBox::up-arrow" in FLUENT_LIGHT_QSS
+    assert "QSpinBox::down-arrow" in FLUENT_LIGHT_QSS
+    assert "QComboBox::drop-down" in FLUENT_LIGHT_QSS
+    assert "QComboBox::down-arrow" in FLUENT_LIGHT_QSS
+    assert "chevron_up.png" in FLUENT_LIGHT_QSS
+    assert "chevron_down.png" in FLUENT_LIGHT_QSS

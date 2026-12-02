@@ -44,6 +44,7 @@ Write-Host "[2/3] Building GUI executable: win-click.exe ..."
 $GuiArgs = $PyInstallerArgsCommon + @(
     "--name", "win-click",
     "--windowed",
+    "--add-data", "src/win_input_sim/gui/assets;win_input_sim/gui/assets",
     "src/win_input_sim/gui/app.py"
 )
 # Ensure newer MSVCP140*.dll from PySide6 is also placed in bundle root to avoid
