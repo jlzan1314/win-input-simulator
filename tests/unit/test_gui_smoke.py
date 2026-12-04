@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QApplication, QComboBox
 from win_input_sim import __version__
 from win_input_sim.backends.win32.uac import AdminStatus
 from win_input_sim.core.config import load_app_config
-from win_input_sim.core.models import ClickStep, InputMode, KeyStep, MouseButton
+from win_input_sim.core.models import ClickStep, InputMode, KeyStep, MouseButton, WaitStep
 from win_input_sim.gui.main_window import MainWindow
 from win_input_sim.gui.theme import FLUENT_LIGHT_QSS
 from win_input_sim.gui.widgets.admin_dialog import AdminElevationDialog
@@ -131,12 +131,22 @@ def test_main_window_friendly_settings_visual_editor_and_templates(tmp_path: Pat
         app.processEvents()
         assert win.property_panel.specific_layout.rowCount() >= 2
 
-    # 5. Run workflow in dry-run worker thread and wait for completion
-    win.start_workflow()
+    # 5. Run workflow via merged toggle button in dry-run worker and verify state reset
+    assert not hasattr(win, "pause_btn")
+    assert not hasattr(win, "stop_btn")
+    assert win.run_btn.text() == "▶ 运行流程"
+    assert win.run_btn.property("role") == "success"
+
+    win.run_btn.click()
     assert win._run_worker is not None
+    assert win.run_btn.text() == "■ 停止流程"
+    assert win.run_btn.property("role") == "danger"
     assert win._run_worker.wait(5000)
     app.processEvents()
     assert "执行完成" in win.log_console.toPlainText()
+    assert win.run_btn.text() == "▶ 运行流程"
+    assert win.run_btn.property("role") == "success"
+    assert win.run_btn.isEnabled() is True
 
     win.close()
 
@@ -231,3 +241,31 @@ def test_theme_includes_explicit_spinbox_and_combobox_arrows() -> None:
     assert "QComboBox::down-arrow" in FLUENT_LIGHT_QSS
     assert "chevron_up.png" in FLUENT_LIGHT_QSS
     assert "chevron_down.png" in FLUENT_LIGHT_QSS
+
+
+def test_merged_run_stop_button_stops_active_workflow(tmp_path: Path) -> None:
+    app = _get_qapp()
+    win = MainWindow(dry_run=True, config_path=tmp_path / "cfg.json")
+    assert not hasattr(win, "pause_btn")
+    assert not hasattr(win, "stop_btn")
+
+    win.workflow.steps = [WaitStep(name="长延时", ms=5000)]
+    win.step_editor.refresh_list()
+
+    win.run_btn.click()
+    assert win._run_worker is not None
+    assert win._run_worker.isRunning() is True
+    assert win.run_btn.text() == "■ 停止流程"
+    assert win.run_btn.property("role") == "danger"
+
+    # Clicking the same button again stops the active workflow
+    win.run_btn.click()
+    assert win._run_worker.wait(5000)
+    app.processEvents()
+
+    assert win.run_btn.text() == "▶ 运行流程"
+    assert win.run_btn.property("role") == "success"
+    assert win.run_btn.isEnabled() is True
+    assert "急停信号" in win.log_console.toPlainText()
+
+    win.close()

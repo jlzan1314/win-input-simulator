@@ -168,19 +168,9 @@ class MainWindow(QMainWindow):
 
         self.run_btn = QPushButton("▶ 运行流程")
         self.run_btn.setProperty("role", "success")
-        self.run_btn.clicked.connect(self.start_workflow)
+        self.run_btn.setMinimumWidth(108)
+        self.run_btn.clicked.connect(self.toggle_workflow)
         tb.addWidget(self.run_btn)
-
-        self.pause_btn = QPushButton("⏸ 暂停")
-        self.pause_btn.setEnabled(False)
-        self.pause_btn.clicked.connect(self._on_pause_resume)
-        tb.addWidget(self.pause_btn)
-
-        self.stop_btn = QPushButton("■ 停止 / 急停")
-        self.stop_btn.setProperty("role", "danger")
-        self.stop_btn.setEnabled(False)
-        self.stop_btn.clicked.connect(self.stop_workflow)
-        tb.addWidget(self.stop_btn)
 
         tb.addSeparator()
 
@@ -532,45 +522,39 @@ class MainWindow(QMainWindow):
 
     # -------------------- Execution --------------------
 
+    def toggle_workflow(self) -> None:
+        if self._run_worker is not None and self._run_worker.isRunning():
+            self.stop_workflow()
+        else:
+            self.start_workflow()
+
     def start_workflow(self, *, single_step: Step | None = None) -> None:
         if self._run_worker is not None and self._run_worker.isRunning():
             self.log("已有流程正在执行，请先停止。")
             return
-        self.run_btn.setEnabled(False)
-        self.pause_btn.setEnabled(True)
-        self.pause_btn.setText("⏸ 暂停")
-        self.stop_btn.setEnabled(True)
+        self._set_run_button_state(running=True)
 
-        self._run_worker = WorkflowRunWorker(
+        worker = WorkflowRunWorker(
             self.workflow.model_copy(deep=True),
             dry_run=self.dry_run,
             fallback_target=self.config.default_target,
             single_step=single_step,
             parent=self,
         )
-        self._run_worker.event_emitted.connect(self._on_engine_event)
-        self._run_worker.finished_result.connect(self._on_run_finished)
-        self._run_worker.failed_error.connect(self._on_run_failed)
-        self._run_worker.start()
+        self._run_worker = worker
+        worker.event_emitted.connect(self._on_engine_event)
+        worker.finished_result.connect(self._on_run_finished)
+        worker.failed_error.connect(self._on_run_failed)
+        worker.finished.connect(self._on_worker_finished)
+        worker.start()
 
     def _on_run_single_step(self, row: int) -> None:
         if 0 <= row < len(self.workflow.steps):
             self.start_workflow(single_step=self.workflow.steps[row])
 
-    def _on_pause_resume(self) -> None:
-        if self._run_worker is None or not self._run_worker.isRunning():
-            return
-        if self._run_worker.engine.control.is_paused:
-            self._run_worker.resume()
-            self.pause_btn.setText("⏸ 暂停")
-            self.log("流程已恢复")
-        else:
-            self._run_worker.pause()
-            self.pause_btn.setText("▶ 继续")
-            self.log("流程已暂停")
-
     def stop_workflow(self) -> None:
         if self._run_worker is not None and self._run_worker.isRunning():
+            self._set_run_button_state(running=True, stopping=True)
             self._run_worker.stop_execution("用户触发停止/急停")
             self.log("已发送急停信号并清理已按下按键")
 
@@ -589,11 +573,31 @@ class MainWindow(QMainWindow):
         self._reset_run_buttons()
         self.log(f"执行中止/失败：{err}")
 
+    def _on_worker_finished(self) -> None:
+        if self.sender() is self._run_worker:
+            self._reset_run_buttons()
+
+    def _set_run_button_state(self, *, running: bool, stopping: bool = False) -> None:
+        if stopping:
+            self.run_btn.setText("■ 正在停止...")
+            self.run_btn.setProperty("role", "danger")
+            self.run_btn.setEnabled(False)
+        elif running:
+            self.run_btn.setText("■ 停止流程")
+            self.run_btn.setProperty("role", "danger")
+            self.run_btn.setEnabled(True)
+        else:
+            self.run_btn.setText("▶ 运行流程")
+            self.run_btn.setProperty("role", "success")
+            self.run_btn.setEnabled(True)
+        style = self.run_btn.style()
+        if style is not None:
+            style.unpolish(self.run_btn)
+            style.polish(self.run_btn)
+        self.run_btn.update()
+
     def _reset_run_buttons(self) -> None:
-        self.run_btn.setEnabled(True)
-        self.pause_btn.setEnabled(False)
-        self.pause_btn.setText("⏸ 暂停")
-        self.stop_btn.setEnabled(False)
+        self._set_run_button_state(running=False)
 
     # -------------------- Recording & Window Picker --------------------
 
