@@ -186,6 +186,7 @@ class DelayPolicy(BaseModel):
 class FailsafeConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    run_toggle_hotkey: str = "f10"
     emergency_hotkey: str = "ctrl+alt+f12"
     record_toggle_hotkey: str = "ctrl+alt+r"
     record_pause_hotkey: str = "ctrl+alt+p"

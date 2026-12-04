@@ -86,6 +86,10 @@ class GlobalHotkeyManager:
             self._registrations[name] = reg
             return reg
 
+    def clear(self) -> None:
+        with self._lock:
+            self._registrations.clear()
+
     def start(self) -> dict[str, tuple[bool, str]]:
         """Start listener thread and register all configured hotkeys.
 

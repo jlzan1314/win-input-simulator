@@ -28,7 +28,7 @@ from win_input_sim import __version__
 from win_input_sim.backends.base import InputBackend
 from win_input_sim.backends.factory import create_backend
 from win_input_sim.backends.win32.hook_recorder import Win32HookRecorder
-from win_input_sim.backends.win32.hotkey import GlobalHotkeyManager
+from win_input_sim.backends.win32.hotkey import GlobalHotkeyManager, parse_hotkey_spec
 from win_input_sim.backends.win32.uac import get_admin_status
 from win_input_sim.core.config import AppConfig, load_app_config
 from win_input_sim.core.models import (
@@ -68,9 +68,34 @@ from win_input_sim.recorder.codegen import PythonScriptGenerator
 from win_input_sim.recorder.session import RecorderSession
 
 
+def _format_hotkey_label(spec: str) -> str:
+    parts = [p.strip() for p in spec.split("+") if p.strip()]
+    if not parts:
+        return ""
+    formatted: list[str] = []
+    for part in parts:
+        low = part.lower()
+        if low in ("ctrl", "control"):
+            formatted.append("Ctrl")
+        elif low == "alt":
+            formatted.append("Alt")
+        elif low == "shift":
+            formatted.append("Shift")
+        elif low in ("win", "super", "meta"):
+            formatted.append("Win")
+        elif len(low) <= 3 and low.startswith("f") and low[1:].isdigit():
+            formatted.append(low.upper())
+        elif len(low) == 1:
+            formatted.append(low.upper())
+        else:
+            formatted.append(part.capitalize())
+    return "+".join(formatted)
+
+
 class MainWindow(QMainWindow):
     """Primary PySide6 desktop workbench for win-input-simulator."""
 
+    _hotkey_run_toggle_sig = Signal()
     _hotkey_emergency_sig = Signal()
     _hotkey_record_toggle_sig = Signal()
 
@@ -108,8 +133,10 @@ class MainWindow(QMainWindow):
         )
         self._current_file: Path | None = initial_workflow_path
         self._run_worker: WorkflowRunWorker | None = None
+        self._stopping_workflow: bool = False
         self._rec_session: RecorderSession | None = None
         self._mini_rec_bar: MiniRecorderBar | None = None
+        self._registered_hotkeys: tuple[str, str, str] | None = None
 
         self.scheduler = WorkflowScheduler(
             engine_factory=lambda: WorkflowEngine(
@@ -118,6 +145,7 @@ class MainWindow(QMainWindow):
             )
         )
         self.hotkey_manager = GlobalHotkeyManager()
+        self._hotkey_run_toggle_sig.connect(self._toggle_workflow_via_hotkey)
         self._hotkey_emergency_sig.connect(self.stop_workflow)
         self._hotkey_record_toggle_sig.connect(self._toggle_recording_via_hotkey)
 
@@ -168,7 +196,7 @@ class MainWindow(QMainWindow):
 
         self.run_btn = QPushButton("▶ 运行流程")
         self.run_btn.setProperty("role", "success")
-        self.run_btn.setMinimumWidth(108)
+        self.run_btn.setMinimumWidth(144)
         self.run_btn.clicked.connect(self.toggle_workflow)
         tb.addWidget(self.run_btn)
 
@@ -305,19 +333,41 @@ class MainWindow(QMainWindow):
         ts = datetime.now().strftime("%H:%M:%S")
         self.log_console.appendPlainText(f"[{ts}] {message}")
 
+    def _hotkey_specs_tuple(self, config: AppConfig) -> tuple[str, str, str]:
+        fs = config.failsafe_config
+        return (
+            fs.run_toggle_hotkey.strip(),
+            fs.emergency_hotkey.strip(),
+            fs.record_toggle_hotkey.strip(),
+        )
+
     def _register_global_hotkeys(self) -> None:
         self.hotkey_manager.stop()
+        self.hotkey_manager.clear()
+
+        run_spec, emerg_spec, rec_spec = self._hotkey_specs_tuple(self.config)
+        self._registered_hotkeys = (run_spec, emerg_spec, rec_spec)
+
+        seen_bindings: set[tuple[int, int]] = set()
+        entries = (
+            ("run_toggle", run_spec, self._hotkey_run_toggle_sig.emit),
+            ("emergency_stop", emerg_spec, self._hotkey_emergency_sig.emit),
+            ("record_toggle", rec_spec, self._hotkey_record_toggle_sig.emit),
+        )
+        for name, spec, callback in entries:
+            if not spec:
+                continue
+            try:
+                binding = parse_hotkey_spec(spec)
+            except Exception as exc:
+                self.log(f"[热键配置异常] {name} ({spec}): {exc}")
+                continue
+            if binding in seen_bindings:
+                continue
+            seen_bindings.add(binding)
+            self.hotkey_manager.register(name, spec, callback)
+
         try:
-            self.hotkey_manager.register(
-                "emergency_stop",
-                self.config.failsafe_config.emergency_hotkey,
-                self._hotkey_emergency_sig.emit,
-            )
-            self.hotkey_manager.register(
-                "record_toggle",
-                self.config.failsafe_config.record_toggle_hotkey,
-                self._hotkey_record_toggle_sig.emit,
-            )
             res = self.hotkey_manager.start()
             if sys.platform == "win32":
                 for name, (ok, err) in res.items():
@@ -346,6 +396,15 @@ class MainWindow(QMainWindow):
         self.target_banner_lbl.setText(f"目标窗口：{summary}")
         self.target_status_lbl.setText(f"目标窗口：{summary}")
         self.property_panel.set_default_target_info(config.default_target)
+
+        is_running = self._run_worker is not None and self._run_worker.isRunning()
+        self._set_run_button_state(running=is_running, stopping=self._stopping_workflow)
+
+        new_hotkeys = self._hotkey_specs_tuple(config)
+        if self._registered_hotkeys is not None and new_hotkeys != self._registered_hotkeys:
+            self._register_global_hotkeys()
+            run_lbl = _format_hotkey_label(new_hotkeys[0]) or "未设置"
+            self.log(f"已更新全局快捷键：启动/停止={run_lbl}")
 
     def _on_dry_run_toggled(self, checked: bool) -> None:
         self.dry_run = checked
@@ -522,6 +581,15 @@ class MainWindow(QMainWindow):
 
     # -------------------- Execution --------------------
 
+    def _toggle_workflow_via_hotkey(self) -> None:
+        if self._run_worker is not None and self._run_worker.isRunning():
+            self.stop_workflow()
+            return
+        if self._rec_session is not None and self._rec_session.is_recording:
+            self.log("正在录制脚本，已忽略全局启动快捷键")
+            return
+        self.start_workflow()
+
     def toggle_workflow(self) -> None:
         if self._run_worker is not None and self._run_worker.isRunning():
             self.stop_workflow()
@@ -532,6 +600,7 @@ class MainWindow(QMainWindow):
         if self._run_worker is not None and self._run_worker.isRunning():
             self.log("已有流程正在执行，请先停止。")
             return
+        self._stopping_workflow = False
         self._set_run_button_state(running=True)
 
         worker = WorkflowRunWorker(
@@ -554,6 +623,9 @@ class MainWindow(QMainWindow):
 
     def stop_workflow(self) -> None:
         if self._run_worker is not None and self._run_worker.isRunning():
+            if self._stopping_workflow:
+                return
+            self._stopping_workflow = True
             self._set_run_button_state(running=True, stopping=True)
             self._run_worker.stop_execution("用户触发停止/急停")
             self.log("已发送急停信号并清理已按下按键")
@@ -578,18 +650,25 @@ class MainWindow(QMainWindow):
             self._reset_run_buttons()
 
     def _set_run_button_state(self, *, running: bool, stopping: bool = False) -> None:
+        hk = _format_hotkey_label(self.config.failsafe_config.run_toggle_hotkey)
+        suffix = f" ({hk})" if hk else ""
         if stopping:
             self.run_btn.setText("■ 正在停止...")
             self.run_btn.setProperty("role", "danger")
             self.run_btn.setEnabled(False)
         elif running:
-            self.run_btn.setText("■ 停止流程")
+            self.run_btn.setText(f"■ 停止流程{suffix}")
             self.run_btn.setProperty("role", "danger")
             self.run_btn.setEnabled(True)
         else:
-            self.run_btn.setText("▶ 运行流程")
+            self.run_btn.setText(f"▶ 运行流程{suffix}")
             self.run_btn.setProperty("role", "success")
             self.run_btn.setEnabled(True)
+        self.run_btn.setToolTip(
+            f"点击或按全局快捷键 {hk} 启动/停止流程（可在「设置与目标窗口」修改）"
+            if hk
+            else "点击启动/停止流程（可在「设置与目标窗口」设置全局快捷键）"
+        )
         style = self.run_btn.style()
         if style is not None:
             style.unpolish(self.run_btn)
@@ -597,6 +676,7 @@ class MainWindow(QMainWindow):
         self.run_btn.update()
 
     def _reset_run_buttons(self) -> None:
+        self._stopping_workflow = False
         self._set_run_button_state(running=False)
 
     # -------------------- Recording & Window Picker --------------------

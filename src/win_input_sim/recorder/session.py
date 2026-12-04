@@ -129,6 +129,7 @@ class RecorderSession:
                 duration_ms = max(duration_ms, raw[-1].timestamp_ms)
 
         ignored = {
+            _parse_hotkey_tuple(self.failsafe.run_toggle_hotkey),
             _parse_hotkey_tuple(self.failsafe.emergency_hotkey),
             _parse_hotkey_tuple(self.failsafe.record_toggle_hotkey),
             _parse_hotkey_tuple(self.failsafe.record_pause_hotkey),

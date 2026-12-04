@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from win_input_sim.backends.base import InputBackend
+from win_input_sim.backends.win32.hotkey import parse_hotkey_spec
 from win_input_sim.backends.win32.uac import get_admin_status, relaunch_as_admin
 from win_input_sim.backends.win32.window import format_window_info
 from win_input_sim.core.config import AppConfig, save_app_config
@@ -254,22 +255,38 @@ class SettingsPanel(QWidget):
         root.addWidget(mode_group)
 
         # ---- 4. Hotkeys & Safety Card ----
-        safety_group = QGroupBox("3. 急停快捷键与安全保护")
+        safety_group = QGroupBox("3. 全局快捷键与安全保护")
         sform = QFormLayout(safety_group)
 
-        hk_row = QHBoxLayout()
-        self.emergency_hk_combo = self._make_hotkey_combo(
-            ["ctrl+alt+f12", "f10", "f12", "ctrl+shift+f12", "ctrl+alt+end"]
+        run_hk_row = QHBoxLayout()
+        self.run_toggle_hk_combo = self._make_hotkey_combo(
+            ["f10", "f9", "f8", "f7", "f6", "f11", "ctrl+alt+f10", "ctrl+alt+s"]
         )
+        self.emergency_hk_combo = self._make_hotkey_combo(
+            ["ctrl+alt+f12", "ctrl+shift+f12", "ctrl+alt+end", "f11", "f9"]
+        )
+        run_hk_row.addWidget(QLabel("启动/停止流程:"))
+        run_hk_row.addWidget(self.run_toggle_hk_combo)
+        run_hk_row.addWidget(QLabel("紧急停止:"))
+        run_hk_row.addWidget(self.emergency_hk_combo)
+        run_hk_row.addStretch(1)
+        sform.addRow("流程热键:", run_hk_row)
+
+        rec_hk_row = QHBoxLayout()
         self.rec_toggle_hk_combo = self._make_hotkey_combo(["ctrl+alt+r", "f9", "ctrl+shift+r"])
         self.rec_pause_hk_combo = self._make_hotkey_combo(["ctrl+alt+p", "f8", "ctrl+shift+p"])
-        hk_row.addWidget(QLabel("紧急停止:"))
-        hk_row.addWidget(self.emergency_hk_combo)
-        hk_row.addWidget(QLabel("开始/停止录制:"))
-        hk_row.addWidget(self.rec_toggle_hk_combo)
-        hk_row.addWidget(QLabel("暂停/继续录制:"))
-        hk_row.addWidget(self.rec_pause_hk_combo)
-        sform.addRow("全局热键:", hk_row)
+        rec_hk_row.addWidget(QLabel("开始/停止录制:"))
+        rec_hk_row.addWidget(self.rec_toggle_hk_combo)
+        rec_hk_row.addWidget(QLabel("暂停/继续录制:"))
+        rec_hk_row.addWidget(self.rec_pause_hk_combo)
+        rec_hk_row.addStretch(1)
+        sform.addRow("录制热键:", rec_hk_row)
+
+        hk_hint = QLabel(
+            "支持下拉选择或直接输入（如 f10、f9、ctrl+alt+s），修改后立即生效并自动保存。"
+        )
+        hk_hint.setProperty("role", "muted")
+        sform.addRow("", hk_hint)
 
         self.corner_failsafe_chk = QCheckBox(
             "启用鼠标急停角（将鼠标快速甩到屏幕左上角即立刻中断所有操作并释放按键）"
@@ -299,8 +316,31 @@ class SettingsPanel(QWidget):
         cb.setEditable(True)
         for item in presets:
             cb.addItem(item)
-        cb.currentTextChanged.connect(self._on_auto_save)
+        cb.currentTextChanged.connect(self._on_hotkey_text_changed)
         return cb
+
+    def _on_hotkey_text_changed(self, text: str) -> None:
+        if self._loading:
+            return
+        spec = text.strip()
+        if not spec:
+            return
+        try:
+            parse_hotkey_spec(spec)
+        except Exception:
+            return
+        self.save_settings()
+
+    @staticmethod
+    def _valid_hotkey_or_fallback(raw: str, previous: str, default: str) -> str:
+        spec = raw.strip()
+        if spec:
+            try:
+                parse_hotkey_spec(spec)
+                return spec
+            except Exception:
+                pass
+        return previous or default
 
     def _load_config_into_widgets(self) -> None:
         self._loading = True
@@ -317,6 +357,7 @@ class SettingsPanel(QWidget):
             self.step_gap_spin.setValue(self.config.delay_policy.step_gap_ms)
             self.step_jitter_spin.setValue(self.config.delay_policy.step_gap_jitter_ms)
             self.high_precision_chk.setChecked(self.config.delay_policy.high_precision)
+            self.run_toggle_hk_combo.setCurrentText(self.config.failsafe_config.run_toggle_hotkey)
             self.emergency_hk_combo.setCurrentText(self.config.failsafe_config.emergency_hotkey)
             self.rec_toggle_hk_combo.setCurrentText(
                 self.config.failsafe_config.record_toggle_hotkey
@@ -520,11 +561,26 @@ class SettingsPanel(QWidget):
                 high_precision=self.high_precision_chk.isChecked(),
             ),
             failsafe_config=FailsafeConfig(
-                emergency_hotkey=self.emergency_hk_combo.currentText().strip() or "ctrl+alt+f12",
-                record_toggle_hotkey=(
-                    self.rec_toggle_hk_combo.currentText().strip() or "ctrl+alt+r"
+                run_toggle_hotkey=self._valid_hotkey_or_fallback(
+                    self.run_toggle_hk_combo.currentText(),
+                    self.config.failsafe_config.run_toggle_hotkey,
+                    "f10",
                 ),
-                record_pause_hotkey=self.rec_pause_hk_combo.currentText().strip() or "ctrl+alt+p",
+                emergency_hotkey=self._valid_hotkey_or_fallback(
+                    self.emergency_hk_combo.currentText(),
+                    self.config.failsafe_config.emergency_hotkey,
+                    "ctrl+alt+f12",
+                ),
+                record_toggle_hotkey=self._valid_hotkey_or_fallback(
+                    self.rec_toggle_hk_combo.currentText(),
+                    self.config.failsafe_config.record_toggle_hotkey,
+                    "ctrl+alt+r",
+                ),
+                record_pause_hotkey=self._valid_hotkey_or_fallback(
+                    self.rec_pause_hk_combo.currentText(),
+                    self.config.failsafe_config.record_pause_hotkey,
+                    "ctrl+alt+p",
+                ),
                 corner_failsafe=self.corner_failsafe_chk.isChecked(),
             ),
             recording_options=self.config.recording_options,

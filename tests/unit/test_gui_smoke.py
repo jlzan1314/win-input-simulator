@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import threading
+import time
 from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -15,6 +17,7 @@ from win_input_sim.gui.main_window import MainWindow
 from win_input_sim.gui.theme import FLUENT_LIGHT_QSS
 from win_input_sim.gui.widgets.admin_dialog import AdminElevationDialog
 from win_input_sim.gui.widgets.property_panel import extract_key_code
+from win_input_sim.orchestrator.engine import ExecutionResult, WorkflowEngine
 
 
 def _get_qapp() -> QApplication:
@@ -134,17 +137,18 @@ def test_main_window_friendly_settings_visual_editor_and_templates(tmp_path: Pat
     # 5. Run workflow via merged toggle button in dry-run worker and verify state reset
     assert not hasattr(win, "pause_btn")
     assert not hasattr(win, "stop_btn")
-    assert win.run_btn.text() == "▶ 运行流程"
+    assert win.config.failsafe_config.run_toggle_hotkey == "f10"
+    assert win.run_btn.text() == "▶ 运行流程 (F10)"
     assert win.run_btn.property("role") == "success"
 
     win.run_btn.click()
     assert win._run_worker is not None
-    assert win.run_btn.text() == "■ 停止流程"
+    assert win.run_btn.text() == "■ 停止流程 (F10)"
     assert win.run_btn.property("role") == "danger"
     assert win._run_worker.wait(5000)
     app.processEvents()
     assert "执行完成" in win.log_console.toPlainText()
-    assert win.run_btn.text() == "▶ 运行流程"
+    assert win.run_btn.text() == "▶ 运行流程 (F10)"
     assert win.run_btn.property("role") == "success"
     assert win.run_btn.isEnabled() is True
 
@@ -243,8 +247,25 @@ def test_theme_includes_explicit_spinbox_and_combobox_arrows() -> None:
     assert "chevron_down.png" in FLUENT_LIGHT_QSS
 
 
-def test_merged_run_stop_button_stops_active_workflow(tmp_path: Path) -> None:
+def test_merged_run_stop_button_stops_active_workflow(tmp_path: Path, monkeypatch) -> None:
     app = _get_qapp()
+    started = threading.Event()
+
+    def _blocking_run(self: WorkflowEngine, workflow, *, speed_scale=None) -> ExecutionResult:
+        started.set()
+        while not self.control.is_cancelled:
+            time.sleep(0.01)
+        return ExecutionResult(
+            workflow_name=workflow.name,
+            status="cancelled",
+            steps_executed=0,
+            steps_skipped=0,
+            rounds_completed=0,
+            elapsed_ms=10.0,
+        )
+
+    monkeypatch.setattr(WorkflowEngine, "run", _blocking_run)
+
     win = MainWindow(dry_run=True, config_path=tmp_path / "cfg.json")
     assert not hasattr(win, "pause_btn")
     assert not hasattr(win, "stop_btn")
@@ -253,9 +274,10 @@ def test_merged_run_stop_button_stops_active_workflow(tmp_path: Path) -> None:
     win.step_editor.refresh_list()
 
     win.run_btn.click()
+    assert started.wait(2.0)
     assert win._run_worker is not None
     assert win._run_worker.isRunning() is True
-    assert win.run_btn.text() == "■ 停止流程"
+    assert win.run_btn.text() == "■ 停止流程 (F10)"
     assert win.run_btn.property("role") == "danger"
 
     # Clicking the same button again stops the active workflow
@@ -263,9 +285,73 @@ def test_merged_run_stop_button_stops_active_workflow(tmp_path: Path) -> None:
     assert win._run_worker.wait(5000)
     app.processEvents()
 
-    assert win.run_btn.text() == "▶ 运行流程"
+    assert win.run_btn.text() == "▶ 运行流程 (F10)"
     assert win.run_btn.property("role") == "success"
     assert win.run_btn.isEnabled() is True
     assert "急停信号" in win.log_console.toPlainText()
+
+    win.close()
+
+
+def test_global_run_toggle_hotkey_default_f10_update_and_dedup(tmp_path: Path, monkeypatch) -> None:
+    app = _get_qapp()
+    started = threading.Event()
+
+    def _blocking_run(self: WorkflowEngine, workflow, *, speed_scale=None) -> ExecutionResult:
+        started.set()
+        while not self.control.is_cancelled:
+            time.sleep(0.01)
+        return ExecutionResult(
+            workflow_name=workflow.name,
+            status="cancelled",
+            steps_executed=0,
+            steps_skipped=0,
+            rounds_completed=0,
+            elapsed_ms=10.0,
+        )
+
+    monkeypatch.setattr(WorkflowEngine, "run", _blocking_run)
+
+    cfg_path = tmp_path / "cfg.json"
+    # Pre-seed an existing config whose emergency_hotkey is already "f10"
+    cfg_path.write_text(
+        '{"failsafe_config": {"emergency_hotkey": "f10"}}',
+        encoding="utf-8",
+    )
+
+    win = MainWindow(dry_run=True, config_path=cfg_path)
+    assert win.config.failsafe_config.run_toggle_hotkey == "f10"
+    assert win.settings_panel.run_toggle_hk_combo.currentText() == "f10"
+    # Duplicate emergency_hotkey matching run_toggle_hotkey is skipped so run_toggle wins
+    assert "run_toggle" in win.hotkey_manager._registrations
+    assert win.hotkey_manager._registrations["run_toggle"].spec == "f10"
+    assert "emergency_stop" not in win.hotkey_manager._registrations
+
+    # Triggering global run_toggle hotkey starts workflow, triggering again stops it
+    win.workflow.steps = [WaitStep(name="热键测试延时", ms=5000)]
+    win.step_editor.refresh_list()
+
+    win._hotkey_run_toggle_sig.emit()
+    app.processEvents()
+    assert started.wait(2.0)
+    assert win._run_worker is not None
+    assert win._run_worker.isRunning() is True
+    assert win.run_btn.text() == "■ 停止流程 (F10)"
+
+    win._hotkey_run_toggle_sig.emit()
+    app.processEvents()
+    assert win._run_worker.wait(5000)
+    app.processEvents()
+    assert win.run_btn.text() == "▶ 运行流程 (F10)"
+
+    # Changing hotkey in settings saves config, updates button label, and re-registers hotkeys
+    win.settings_panel.run_toggle_hk_combo.setCurrentText("f9")
+    app.processEvents()
+    assert load_app_config(cfg_path).failsafe_config.run_toggle_hotkey == "f9"
+    assert win.run_btn.text() == "▶ 运行流程 (F9)"
+    assert win.hotkey_manager._registrations["run_toggle"].spec == "f9"
+    # Now emergency_stop ("f10") is distinct and registered again
+    assert "emergency_stop" in win.hotkey_manager._registrations
+    assert win.hotkey_manager._registrations["emergency_stop"].spec == "f10"
 
     win.close()

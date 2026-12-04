@@ -187,8 +187,17 @@ def test_uac_and_hotkey_helpers() -> None:
     assert mods == (MOD_NOREPEAT | MOD_CONTROL | MOD_ALT)
     assert vk == name_to_vk("f12")
 
+    f10_mods, f10_vk = parse_hotkey_spec("f10")
+    assert f10_mods == MOD_NOREPEAT
+    assert f10_vk == name_to_vk("f10")
+
     mgr = GlobalHotkeyManager()
+    mgr.register("run_toggle", "f10", lambda: None)
     mgr.register("stop", "ctrl+alt+f12", lambda: None)
     res = mgr.start()
+    assert "run_toggle" in res
     assert "stop" in res
+    mgr.stop()
+    mgr.clear()
+    assert mgr.start() == {}
     mgr.stop()
