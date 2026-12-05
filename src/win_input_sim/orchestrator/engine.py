@@ -296,8 +296,8 @@ class WorkflowEngine:
                         break
                     if loop_gap_ms > 0:
                         primary_client.wait_ms(loop_gap_ms)
-                    elif not steps:
-                        # Avoid busy spinning if an infinite workflow has zero steps
+                    elif not any(s.enabled for s in steps):
+                        # Avoid busy spinning if an infinite workflow has zero enabled steps
                         primary_client.wait_ms(50)
         except ExecutionCancelledError as exc:
             if timeout_flag.is_set():

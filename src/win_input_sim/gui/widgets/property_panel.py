@@ -201,7 +201,7 @@ class PropertyPanel(QWidget):
         self.name_edit.editingFinished.connect(self._on_visual_changed)
         cform.addRow("步骤备注名:", self.name_edit)
 
-        self.enabled_chk = QCheckBox("启用此步骤")
+        self.enabled_chk = QCheckBox("启用此步骤（取消勾选则不执行）")
         self.enabled_chk.toggled.connect(self._on_visual_changed)
         cform.addRow("运行开关:", self.enabled_chk)
 
@@ -213,9 +213,9 @@ class PropertyPanel(QWidget):
         self.mode_combo.currentIndexChanged.connect(self._on_visual_changed)
         cform.addRow("输入模式:", self.mode_combo)
 
-        self.target_hint_lbl = QLabel("未记录（全局）")
+        self.target_hint_lbl = QLabel("未选择（全局）")
         self.target_hint_lbl.setWordWrap(True)
-        cform.addRow("记录 PID:", self.target_hint_lbl)
+        cform.addRow("目标窗口:", self.target_hint_lbl)
 
         delay_row = QHBoxLayout()
         self.delay_before_spin = QSpinBox()
@@ -257,10 +257,22 @@ class PropertyPanel(QWidget):
 
     def set_default_target_info(self, target: WindowTarget | None) -> None:
         self._default_target_summary = (
-            target.summary() if (target and not target.is_empty()) else "未记录（全局）"
+            target.summary() if (target and not target.is_empty()) else "未选择（全局）"
         )
         if self._step is not None and (self._step.target is None or self._step.target.is_empty()):
-            self.target_hint_lbl.setText(f"跟随设置：{self._default_target_summary}")
+            self.target_hint_lbl.setText(f"跟随方案：{self._default_target_summary}")
+
+    def sync_enabled_state(self, index: int, enabled: bool) -> None:
+        """Keep PropertyPanel's enabled checkbox in sync when toggled from the step list."""
+        if self._step is None or self._index != index:
+            return
+        self._loading = True
+        try:
+            self._step.enabled = enabled
+            self.enabled_chk.setChecked(enabled)
+            self._sync_json_view(self._step)
+        finally:
+            self._loading = False
 
     @staticmethod
     def _dispose_layout_item(item) -> None:
@@ -945,7 +957,7 @@ class PropertyPanel(QWidget):
             if step.target is not None and not step.target.is_empty():
                 self.target_hint_lbl.setText(f"单步覆盖：{step.target.summary()}")
             else:
-                self.target_hint_lbl.setText(f"跟随设置：{self._default_target_summary}")
+                self.target_hint_lbl.setText(f"跟随方案：{self._default_target_summary}")
 
             self._build_specific_form(step)
             self._sync_json_view(step)

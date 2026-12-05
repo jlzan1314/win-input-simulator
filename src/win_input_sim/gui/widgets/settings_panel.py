@@ -50,6 +50,7 @@ class SettingsPanel(QWidget):
 
     config_changed = Signal(object)  # AppConfig
     status_message = Signal(str)
+    windows_refreshed = Signal(list)  # list[WindowInfo]
 
     def __init__(
         self,
@@ -74,6 +75,10 @@ class SettingsPanel(QWidget):
     def selected_window_display(self) -> str:
         """Return the click-style display string of the selected window, if any."""
         return self._selected_display
+
+    def available_windows(self) -> list[WindowInfo]:
+        """Return the last manually refreshed visible windows (zero Win32 calls)."""
+        return list(self._windows)
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
@@ -411,6 +416,7 @@ class SettingsPanel(QWidget):
                     self._update_window_label()
 
             self._apply_window_filter()
+            self.windows_refreshed.emit(list(self._windows))
             self.status_message.emit(f"已刷新窗口列表：{len(self._windows)} 个")
         except Exception as exc:
             self.status_message.emit(f"刷新窗口列表失败：{exc}")

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
@@ -139,11 +140,13 @@ class StepEditorWidget(QWidget):
 
     step_selected = Signal(int)
     steps_changed = Signal()
+    step_enabled_changed = Signal(int, bool)
     run_single_step_requested = Signal(int)
 
     def __init__(self, workflow: Workflow, parent=None) -> None:
         super().__init__(parent)
         self.workflow = workflow
+        self._syncing_items = False
         self._build_ui()
         self.refresh_list()
 
@@ -169,7 +172,9 @@ class StepEditorWidget(QWidget):
         layout.addLayout(top_bar)
 
         self.list_widget = QListWidget()
+        self.list_widget.setToolTip("勾选每步左侧开关即可控制是否执行（取消勾选则跳过该步）")
         self.list_widget.currentRowChanged.connect(self.step_selected.emit)
+        self.list_widget.itemChanged.connect(self._on_item_changed)
         layout.addWidget(self.list_widget, 1)
 
         btn_bar = QHBoxLayout()
@@ -197,30 +202,68 @@ class StepEditorWidget(QWidget):
             btn_bar.addWidget(btn)
         layout.addLayout(btn_bar)
 
-    def set_workflow(self, workflow: Workflow) -> None:
+    def set_workflow(self, workflow: Workflow, *, select_row: int | None = None) -> None:
         self.workflow = workflow
-        self.refresh_list()
+        self.refresh_list(select_row=0 if select_row is None else select_row)
+
+    @staticmethod
+    def _configure_item(item: QListWidgetItem, idx: int, step: Step) -> None:
+        item.setText(format_step_summary(idx, step))
+        item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+        item.setCheckState(Qt.CheckState.Checked if step.enabled else Qt.CheckState.Unchecked)
+        font = item.font()
+        font.setStrikeOut(not step.enabled)
+        item.setFont(font)
+        item.setForeground(QBrush() if step.enabled else QBrush(QColor("#9ca3af")))
+        item.setToolTip("勾选=执行此步骤；取消勾选=跳过不执行")
 
     def update_step_label(self, row: int) -> None:
-        """Update a single row label in-place without rebuilding or emitting step_selected."""
+        """Update row text/checkbox in-place without rebuilding or emitting step_selected."""
         if 0 <= row < len(self.workflow.steps):
             item = self.list_widget.item(row)
             if item is not None:
-                item.setText(format_step_summary(row, self.workflow.steps[row]))
+                self._syncing_items = True
+                self.list_widget.blockSignals(True)
+                try:
+                    self._configure_item(item, row, self.workflow.steps[row])
+                finally:
+                    self.list_widget.blockSignals(False)
+                    self._syncing_items = False
 
     def refresh_list(self, *, select_row: int | None = None) -> None:
         prev = self.list_widget.currentRow() if select_row is None else select_row
+        self._syncing_items = True
         self.list_widget.blockSignals(True)
-        self.list_widget.clear()
-        for idx, step in enumerate(self.workflow.steps):
-            self.list_widget.addItem(QListWidgetItem(format_step_summary(idx, step)))
-        self.list_widget.blockSignals(False)
+        try:
+            self.list_widget.clear()
+            for idx, step in enumerate(self.workflow.steps):
+                item = QListWidgetItem()
+                self._configure_item(item, idx, step)
+                self.list_widget.addItem(item)
+        finally:
+            self.list_widget.blockSignals(False)
+            self._syncing_items = False
         if self.workflow.steps:
             target_row = max(0, min(prev if prev >= 0 else 0, len(self.workflow.steps) - 1))
             self.list_widget.setCurrentRow(target_row)
             self.step_selected.emit(target_row)
         else:
             self.step_selected.emit(-1)
+
+    def _on_item_changed(self, item: QListWidgetItem) -> None:
+        if self._syncing_items:
+            return
+        row = self.list_widget.row(item)
+        if not (0 <= row < len(self.workflow.steps)):
+            return
+        new_enabled = item.checkState() == Qt.CheckState.Checked
+        step = self.workflow.steps[row]
+        if step.enabled == new_enabled:
+            return
+        step.enabled = new_enabled
+        self.update_step_label(row)
+        self.step_enabled_changed.emit(row, new_enabled)
+        self.steps_changed.emit()
 
     def _on_add_step(self) -> None:
         key = self.template_combo.currentData() or "click"
@@ -264,8 +307,10 @@ class StepEditorWidget(QWidget):
         row = self.list_widget.currentRow()
         if not (0 <= row < len(self.workflow.steps)):
             return
-        self.workflow.steps[row].enabled = not self.workflow.steps[row].enabled
-        self.refresh_list(select_row=row)
+        new_enabled = not self.workflow.steps[row].enabled
+        self.workflow.steps[row].enabled = new_enabled
+        self.update_step_label(row)
+        self.step_enabled_changed.emit(row, new_enabled)
         self.steps_changed.emit()
 
     def _on_delete(self) -> None:

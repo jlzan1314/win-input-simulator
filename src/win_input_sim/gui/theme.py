@@ -45,6 +45,22 @@ QTabBar::tab:selected {
     font-weight: 600;
 }
 
+QTabBar[role="scheme_tabs"]::tab {
+    background-color: #f3f5f8;
+    border: 1px solid #d7dde6;
+    border-radius: 6px;
+    padding: 5px 12px;
+    margin-right: 6px;
+    color: #374151;
+}
+
+QTabBar[role="scheme_tabs"]::tab:selected {
+    background-color: #e8f1fb;
+    border-color: #0067c0;
+    color: #005aa8;
+    font-weight: 600;
+}
+
 QGroupBox {
     background-color: #ffffff;
     border: 1px solid #e2e6ec;
@@ -142,6 +158,10 @@ QTableWidget, QListWidget {
     alternate-background-color: #f8fafc;
     selection-background-color: #dbeafe;
     selection-color: #1e3a8a;
+}
+
+QListWidget::item {
+    padding: 4px 6px;
 }
 
 QHeaderView::section {

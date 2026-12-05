@@ -7,7 +7,8 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication, QComboBox
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication, QComboBox, QFileDialog
 
 from win_input_sim import __version__
 from win_input_sim.backends.win32.uac import AdminStatus
@@ -353,5 +354,207 @@ def test_global_run_toggle_hotkey_default_f10_update_and_dedup(tmp_path: Path, m
     # Now emergency_stop ("f10") is distinct and registered again
     assert "emergency_stop" in win.hotkey_manager._registrations
     assert win.hotkey_manager._registrations["emergency_stop"].spec == "f10"
+
+    win.close()
+
+
+def test_step_inline_checkbox_skips_disabled_step_and_syncs_property_panel(tmp_path: Path) -> None:
+    app = _get_qapp()
+    win = MainWindow(dry_run=True, config_path=tmp_path / "cfg.json")
+    win.workflow.steps = [
+        KeyStep(name="步骤一 F1", key="f1"),
+        KeyStep(name="步骤二 F2", key="f2"),
+    ]
+    win.step_editor.refresh_list(select_row=0)
+    app.processEvents()
+
+    item0 = win.step_editor.list_widget.item(0)
+    item1 = win.step_editor.list_widget.item(1)
+    assert item0 is not None and item1 is not None
+    assert item0.checkState() == Qt.CheckState.Checked
+    assert item1.checkState() == Qt.CheckState.Checked
+    assert win.property_panel.enabled_chk.isChecked() is True
+
+    # Uncheck step 0 directly in the step list -> disables step 0 & syncs right panel
+    item0.setCheckState(Qt.CheckState.Unchecked)
+    app.processEvents()
+    assert win.workflow.steps[0].enabled is False
+    assert "[禁用]" in item0.text()
+    assert item0.font().strikeOut() is True
+    assert win.property_panel.enabled_chk.isChecked() is False
+
+    # Run workflow: step 0 must be skipped, step 1 executed
+    win.run_btn.click()
+    assert win._run_worker is not None
+    assert win._run_worker.wait(5000)
+    app.processEvents()
+    log_text = win.log_console.toPlainText()
+    assert "steps=1, skipped=1" in log_text
+    assert "跳过步骤: 步骤一 F1" in log_text
+
+    # Re-enable from PropertyPanel -> list item checkbox syncs back to Checked
+    win.property_panel.enabled_chk.setChecked(True)
+    app.processEvents()
+    assert win.workflow.steps[0].enabled is True
+    assert item0.checkState() == Qt.CheckState.Checked
+    assert "[启用]" in item0.text()
+    assert item0.font().strikeOut() is False
+
+    win.close()
+
+
+def test_multi_scheme_independent_windows_parallel_run_and_hotkeys(
+    tmp_path: Path, monkeypatch
+) -> None:
+    app = _get_qapp()
+    lock = threading.Lock()
+    started_targets: dict[str, int | None] = {}
+    both_started = threading.Event()
+
+    def _blocking_run(self: WorkflowEngine, workflow, *, speed_scale=None) -> ExecutionResult:
+        eff_target = workflow.default_target or self.fallback_target
+        hwnd = eff_target.hwnd if eff_target is not None else None
+        with lock:
+            started_targets[workflow.name] = hwnd
+            if len(started_targets) >= 2:
+                both_started.set()
+        while not self.control.is_cancelled:
+            time.sleep(0.01)
+        return ExecutionResult(
+            workflow_id=workflow.id,
+            workflow_name=workflow.name,
+            status="cancelled",
+            steps_executed=0,
+            steps_skipped=0,
+            rounds_completed=0,
+            elapsed_ms=10.0,
+        )
+
+    monkeypatch.setattr(WorkflowEngine, "run", _blocking_run)
+
+    win = MainWindow(dry_run=True, config_path=tmp_path / "cfg.json")
+    assert len(win.workflow_slots) == 1
+    assert win.run_all_action.isVisible() is False
+
+    # Refresh windows once (shared list, no extra Win32 calls)
+    win.scheme_refresh_win_btn.click()
+    app.processEvents()
+    assert win.scheme_window_combo.count() >= 4  # item 0 + >=3 mock windows
+
+    # Configure Scheme 1 -> Window 1
+    win.wf_name_edit.setText("窗口一脚本")
+    win.workflow.steps = [WaitStep(name="W1延时", ms=5000)]
+    win.step_editor.refresh_list()
+    win._on_scheme_window_activated(1)
+    hwnd_1 = win.workflow.default_target.hwnd
+    assert hwnd_1 is not None
+
+    # Add Scheme 2 -> Window 2 (independent target!)
+    slot2 = win.add_workflow_slot()
+    app.processEvents()
+    assert len(win.workflow_slots) == 2
+    assert win.run_all_action.isVisible() is True
+    assert slot2.workflow.default_target is None
+
+    win.wf_name_edit.setText("窗口二脚本")
+    win.workflow.steps = [WaitStep(name="W2延时", ms=5000)]
+    win.step_editor.refresh_list()
+    win._on_scheme_window_activated(2)
+    hwnd_2 = win.workflow.default_target.hwnd
+    assert hwnd_2 is not None and hwnd_2 != hwnd_1
+
+    # Switch back to Scheme 1 and verify its target & steps remained intact
+    win.switch_workflow_slot(0)
+    app.processEvents()
+    assert win.workflow.name == "窗口一脚本"
+    assert win.workflow.default_target is not None
+    assert win.workflow.default_target.hwnd == hwnd_1
+
+    # Run ALL schemes concurrently via global F10 / run_all_btn
+    win.run_all_btn.click()
+    assert both_started.wait(3.0)
+    app.processEvents()
+    assert started_targets == {"窗口一脚本": hwnd_1, "窗口二脚本": hwnd_2}
+    assert len(win._running_slots()) == 2
+    assert "全部停止 (2)" in win.run_all_btn.text()
+    assert "运行中：2 / 2 方案" in win.running_status_lbl.text()
+
+    # Stop ALL via global F10 hotkey
+    win._hotkey_run_toggle_sig.emit()
+    for s in win.workflow_slots:
+        assert s.worker is not None
+        assert s.worker.wait(5000)
+    app.processEvents()
+    assert len(win._running_slots()) == 0
+    assert "全部运行" in win.run_all_btn.text()
+
+    # Disable Scheme 2 from batch run, verify start_all only starts Scheme 1
+    started_targets.clear()
+    win.switch_workflow_slot(1)
+    win.scheme_enabled_chk.setChecked(False)
+    app.processEvents()
+    assert win.start_all_workflows() == 1
+    assert win.workflow_slots[0].is_running() is True
+    assert win.workflow_slots[1].is_running() is False
+    win.stop_all_workflows()
+    assert win.workflow_slots[0].worker is not None
+    assert win.workflow_slots[0].worker.wait(5000)
+    app.processEvents()
+
+    # Per-scheme dedicated hotkey toggles only that scheme
+    win.scheme_hotkey_combo.setCurrentText("f11")
+    app.processEvents()
+    slot2_id = win.workflow_slots[1].slot_id
+    assert f"slot_toggle:{slot2_id}" in win.hotkey_manager._registrations
+    win._hotkey_slot_toggle_sig.emit(slot2_id)
+    app.processEvents()
+    assert win.workflow_slots[1].is_running() is True
+    assert win.workflow_slots[0].is_running() is False
+    win._hotkey_slot_toggle_sig.emit(slot2_id)
+    assert win.workflow_slots[1].worker is not None
+    assert win.workflow_slots[1].worker.wait(5000)
+    app.processEvents()
+
+    # Close Scheme 2 tab cleanly
+    win.close_workflow_slot(1)
+    app.processEvents()
+    assert len(win.workflow_slots) == 1
+    assert win.run_all_action.isVisible() is False
+
+    win.close()
+
+
+def test_save_as_writes_new_file_without_overwriting_original(tmp_path: Path, monkeypatch) -> None:
+    app = _get_qapp()
+    orig_file = tmp_path / "传奇.json"
+    new_file = tmp_path / "传奇_号2.json"
+
+    win = MainWindow(dry_run=True, config_path=tmp_path / "cfg.json")
+    win.wf_name_edit.setText("传奇方案1")
+    win.workflow.steps = [KeyStep(name="按 F1", key="f1")]
+    win._current_file = orig_file
+    win._on_save_workflow()
+    orig_content = orig_file.read_text(encoding="utf-8")
+
+    # Modify workflow and invoke Save As -> original file remains untouched, new file written
+    win.wf_name_edit.setText("传奇方案2")
+    win.workflow.steps.append(KeyStep(name="按 F2", key="f2"))
+    captured_args: list[tuple[str, str]] = []
+
+    def _fake_save_dialog(_parent, title: str, suggested: str, _filter: str) -> tuple[str, str]:
+        captured_args.append((title, suggested))
+        return (str(new_file), "JSON (*.json)")
+
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", _fake_save_dialog)
+    win.save_as_btn.click()
+    app.processEvents()
+
+    assert len(captured_args) == 1
+    assert captured_args[0][0] == "另存为编排方案"
+    assert orig_file.read_text(encoding="utf-8") == orig_content
+    assert new_file.is_file()
+    assert "传奇方案2" in new_file.read_text(encoding="utf-8")
+    assert win._current_file == new_file
+    assert "已另存为方案" in win.log_console.toPlainText()
 
     win.close()
