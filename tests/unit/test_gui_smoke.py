@@ -8,7 +8,7 @@ from pathlib import Path
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QComboBox, QFileDialog
+from PySide6.QtWidgets import QApplication, QComboBox, QFileDialog, QPushButton
 
 from win_input_sim import __version__
 from win_input_sim.backends.win32.uac import AdminStatus
@@ -18,6 +18,7 @@ from win_input_sim.gui.main_window import MainWindow
 from win_input_sim.gui.theme import FLUENT_LIGHT_QSS
 from win_input_sim.gui.widgets.admin_dialog import AdminElevationDialog
 from win_input_sim.gui.widgets.property_panel import extract_key_code
+from win_input_sim.gui.widgets.recorder_bar import RecordingPreviewDialog
 from win_input_sim.orchestrator.engine import ExecutionResult, WorkflowEngine
 
 
@@ -556,5 +557,11 @@ def test_save_as_writes_new_file_without_overwriting_original(tmp_path: Path, mo
     assert "传奇方案2" in new_file.read_text(encoding="utf-8")
     assert win._current_file == new_file
     assert "已另存为方案" in win.log_console.toPlainText()
+    assert not hasattr(win, "export_py_btn")
+
+    preview = RecordingPreviewDialog(win.workflow, raw_count=2)
+    btn_texts = [b.text() for b in preview.findChildren(QPushButton)]
+    assert all(".py" not in txt and "导出" not in txt for txt in btn_texts)
+    preview.close()
 
     win.close()

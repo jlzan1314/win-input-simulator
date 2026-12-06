@@ -72,7 +72,6 @@ from win_input_sim.orchestrator.engine import EngineEvent, ExecutionResult, Work
 from win_input_sim.orchestrator.scheduler import WorkflowScheduler
 from win_input_sim.orchestrator.serializer import load_workflow, save_workflow
 from win_input_sim.recorder.base import MockRecorderBackend, RecorderBackend
-from win_input_sim.recorder.codegen import PythonScriptGenerator
 from win_input_sim.recorder.session import RecorderSession
 
 
@@ -298,10 +297,6 @@ class MainWindow(QMainWindow):
         self.save_as_btn.setToolTip("将当前方案保存到新的 .json / .yaml 文件，不覆盖原文件")
         self.save_as_btn.clicked.connect(self._on_save_workflow_as)
         tb.addWidget(self.save_as_btn)
-
-        self.export_py_btn = QPushButton("导出 .py")
-        self.export_py_btn.clicked.connect(self._on_export_py)
-        tb.addWidget(self.export_py_btn)
 
         tb.addSeparator()
 
@@ -1149,16 +1144,6 @@ class MainWindow(QMainWindow):
         self._current_file = saved
         verb = "已另存为方案" if is_save_as else "已保存方案"
         self.log(f"{self._slot_log_prefix(self._active_slot)}{verb}：{saved}")
-
-    def _on_export_py(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(
-            self, "导出独立 Python 脚本", "workflow_script.py", "Python (*.py)"
-        )
-        if not path:
-            return
-        code = PythonScriptGenerator().generate(self.workflow)
-        Path(path).write_text(code, encoding="utf-8")
-        self.log(f"{self._slot_log_prefix(self._active_slot)}已导出 Python 脚本：{path}")
 
     # -------------------- Execution (Single & Multi-Scheme Parallel) --------------------
 

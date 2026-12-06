@@ -5,13 +5,11 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
-    QFileDialog,
     QFormLayout,
     QHBoxLayout,
     QLabel,
     QListWidget,
     QListWidgetItem,
-    QMessageBox,
     QPushButton,
     QSpinBox,
     QVBoxLayout,
@@ -26,7 +24,6 @@ from win_input_sim.core.models import (
     Workflow,
 )
 from win_input_sim.gui.widgets.step_editor import format_step_summary
-from win_input_sim.recorder.codegen import PythonScriptGenerator
 from win_input_sim.recorder.session import RecorderSession
 
 
@@ -170,7 +167,7 @@ class MiniRecorderBar(QWidget):
 
 
 class RecordingPreviewDialog(QDialog):
-    """Preview & trim recorded steps before inserting into workflow or exporting .py."""
+    """Preview & trim recorded steps before inserting into workflow."""
 
     def __init__(self, workflow: Workflow, raw_count: int, parent=None) -> None:
         super().__init__(parent)
@@ -182,7 +179,7 @@ class RecordingPreviewDialog(QDialog):
         layout.addWidget(
             QLabel(
                 f"共捕获 {raw_count} 条原始事件，已归并为 {len(self.workflow.steps)} 个编排步骤。"
-                "可删除误录步骤后再插入当前流程或导出独立 Python 脚本："
+                "可删除误录步骤后再插入当前流程："
             )
         )
 
@@ -194,10 +191,6 @@ class RecordingPreviewDialog(QDialog):
         del_btn = QPushButton("删除选中步骤")
         del_btn.clicked.connect(self._on_delete_step)
         btn_row.addWidget(del_btn)
-
-        export_btn = QPushButton("导出独立 .py 脚本")
-        export_btn.clicked.connect(self._on_export_py)
-        btn_row.addWidget(export_btn)
 
         btn_row.addStretch(1)
         cancel_btn = QPushButton("放弃")
@@ -219,14 +212,3 @@ class RecordingPreviewDialog(QDialog):
         if 0 <= row < len(self.workflow.steps):
             del self.workflow.steps[row]
             self._refresh()
-
-    def _on_export_py(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(
-            self, "导出独立 Python 脚本", "recorded_flow.py", "Python (*.py)"
-        )
-        if not path:
-            return
-        code = PythonScriptGenerator().generate(self.workflow)
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(code)
-        QMessageBox.information(self, "导出成功", f"已导出 Python 脚本至：\n{path}")
