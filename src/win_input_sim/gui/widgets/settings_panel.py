@@ -45,6 +45,55 @@ def _clean_title(title: str) -> str:
     return title.replace("\r", " ").replace("\n", " ").strip()
 
 
+def build_remembered_target(win: WindowInfo) -> WindowTarget:
+    """Build a WindowTarget that binds the current HWND and remembers the window title."""
+    title = _clean_title(win.title) or None
+    return WindowTarget(hwnd=int(win.hwnd), title_contains=title)
+
+
+def match_window_target(
+    target: WindowTarget | None,
+    windows: list[WindowInfo],
+    *,
+    exclude_hwnds: set[int] | None = None,
+) -> tuple[WindowInfo | None, bool]:
+    """Match a remembered WindowTarget against refreshed windows.
+
+    Returns ``(matched_window, rebound_by_title)``:
+    1. Prefer an exact live HWND match (``rebound_by_title=False``).
+    2. If the old HWND no longer exists (e.g. target app restarted with a new PID),
+       match by the remembered window title (exact first, then case-insensitive),
+       preferring windows not yet claimed by another slot (``rebound_by_title=True``).
+    """
+    if target is None or target.is_empty():
+        return None, False
+
+    if target.hwnd is not None:
+        exact_hwnd = next((w for w in windows if w.hwnd == target.hwnd), None)
+        if exact_hwnd is not None:
+            return exact_hwnd, False
+
+    saved_title = _clean_title(target.title_contains or "")
+    if not saved_title:
+        return None, False
+
+    excluded = exclude_hwnds or set()
+    saved_cf = saved_title.casefold()
+
+    for pool in (
+        [w for w in windows if w.hwnd not in excluded],
+        windows,
+    ):
+        exact = next((w for w in pool if _clean_title(w.title) == saved_title), None)
+        if exact is not None:
+            return exact, True
+        ci = next((w for w in pool if _clean_title(w.title).casefold() == saved_cf), None)
+        if ci is not None:
+            return ci, True
+
+    return None, False
+
+
 class SettingsPanel(QWidget):
     """Settings panel whose window selector matches click/auto_clicker.py 1:1."""
 
@@ -127,7 +176,7 @@ class SettingsPanel(QWidget):
 
         # ---- 2. Target Window Selector (1:1 identical to click/auto_clicker.py) ----
         win_group = QGroupBox(
-            "1. 目标窗口选择（与 click 一致：手动刷新可见窗口并仅记录 HWND，无探测无重扫）"
+            "1. 目标窗口选择（手动刷新可见窗口；记忆窗口名称，进程重启后刷新自动重绑）"
         )
         win_layout = QVBoxLayout(win_group)
         win_layout.setSpacing(8)
@@ -398,9 +447,8 @@ class SettingsPanel(QWidget):
             return 0
 
     def refresh_windows(self) -> None:
-        """Refresh visible titled windows identically to click/auto_clicker.py."""
+        """Refresh visible windows and auto-rebind remembered window title across PID changes."""
         try:
-            previous_hwnd = self._bound_target.hwnd if self._bound_target is not None else None
             windows = self.backend.list_windows(
                 include_invisible=False,
                 exclude_hwnd=self._own_window_hwnd(),
@@ -409,15 +457,31 @@ class SettingsPanel(QWidget):
             self._windows = windows
             self._window_handles = {format_window_info(w): w.hwnd for w in windows}
 
-            if previous_hwnd is not None:
-                matched = next((w for w in self._windows if w.hwnd == previous_hwnd), None)
-                if matched is not None:
-                    self._selected_display = format_window_info(matched)
-                    self._update_window_label()
+            rebound = False
+            matched, rebound = match_window_target(self._bound_target, self._windows)
+            if matched is not None:
+                new_target = build_remembered_target(matched)
+                needs_persist = (
+                    rebound
+                    or self._bound_target is None
+                    or self._bound_target.hwnd != new_target.hwnd
+                    or self._bound_target.title_contains != new_target.title_contains
+                )
+                self._bound_target = new_target
+                self._selected_display = format_window_info(matched)
+                self._update_window_label()
+                if needs_persist:
+                    self._persist_config_silently()
 
             self._apply_window_filter()
             self.windows_refreshed.emit(list(self._windows))
-            self.status_message.emit(f"已刷新窗口列表：{len(self._windows)} 个")
+            if matched is not None and rebound:
+                self.status_message.emit(
+                    f"已刷新窗口列表：{len(self._windows)} 个；"
+                    f"已按窗口名称自动重绑：{self._selected_display}"
+                )
+            else:
+                self.status_message.emit(f"已刷新窗口列表：{len(self._windows)} 个")
         except Exception as exc:
             self.status_message.emit(f"刷新窗口列表失败：{exc}")
 
@@ -463,6 +527,7 @@ class SettingsPanel(QWidget):
         self.window_combo.blockSignals(False)
 
         self.process_table.setRowCount(len(filtered))
+        selected_row = -1
         for row, win in enumerate(filtered):
             title = _clean_title(win.title)
             title_item = QTableWidgetItem(title or "-")
@@ -473,6 +538,12 @@ class SettingsPanel(QWidget):
             self.process_table.setItem(row, 0, title_item)
             self.process_table.setItem(row, 1, pid_item)
             self.process_table.setItem(row, 2, hwnd_item)
+            if selected_hwnd is not None and win.hwnd == selected_hwnd:
+                selected_row = row
+        if selected_row >= 0:
+            self.process_table.selectRow(selected_row)
+        else:
+            self.process_table.clearSelection()
 
     # Backward-compatible alias
     _apply_process_filter = _apply_window_filter
@@ -491,9 +562,9 @@ class SettingsPanel(QWidget):
             self.select_window(win)
 
     def select_window(self, win: WindowInfo) -> None:
-        """Select a target window by HWND only, identically to click/auto_clicker.py."""
+        """Select a target window, binding current HWND and remembering its window title."""
         display = format_window_info(win)
-        self._bound_target = WindowTarget(hwnd=int(win.hwnd))
+        self._bound_target = build_remembered_target(win)
         self._selected_display = display
 
         # Sync combo selection if visible in current filtered items
@@ -505,9 +576,54 @@ class SettingsPanel(QWidget):
                 break
         self.window_combo.blockSignals(False)
 
+        # Sync table row selection if visible
+        for row in range(self.process_table.rowCount()):
+            item = self.process_table.item(row, 0)
+            data = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+            if isinstance(data, WindowInfo) and data.hwnd == win.hwnd:
+                self.process_table.selectRow(row)
+                break
+
         self._update_window_label()
         self.save_settings()
         self.status_message.emit(f"✓ 已选目标窗口：{display}")
+
+    def sync_bound_target_silently(self, win: WindowInfo | None) -> None:
+        """Persist a workflow-bar window selection without re-emitting config_changed."""
+        if win is None:
+            self._bound_target = None
+            self._selected_display = ""
+            self.window_combo.blockSignals(True)
+            self.window_combo.setCurrentIndex(-1)
+            self.window_combo.blockSignals(False)
+            self.process_table.clearSelection()
+        else:
+            self._bound_target = build_remembered_target(win)
+            self._selected_display = format_window_info(win)
+            self.window_combo.blockSignals(True)
+            matched_idx = -1
+            for i in range(self.window_combo.count()):
+                data = self.window_combo.itemData(i)
+                if isinstance(data, WindowInfo) and data.hwnd == win.hwnd:
+                    matched_idx = i
+                    break
+            self.window_combo.setCurrentIndex(matched_idx)
+            self.window_combo.blockSignals(False)
+            for row in range(self.process_table.rowCount()):
+                item = self.process_table.item(row, 0)
+                data = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+                if isinstance(data, WindowInfo) and data.hwnd == win.hwnd:
+                    self.process_table.selectRow(row)
+                    break
+
+        self._update_window_label()
+        self._persist_config_silently()
+
+    def _persist_config_silently(self) -> AppConfig:
+        self.config = self.build_config()
+        save_app_config(self.config, self.config_path)
+        self.save_hint_lbl.setText("✓ 设置已自动保存")
+        return self.config
 
     def _on_clear_window(self) -> None:
         self._bound_target = None

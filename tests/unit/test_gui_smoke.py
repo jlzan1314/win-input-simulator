@@ -565,3 +565,103 @@ def test_save_as_writes_new_file_without_overwriting_original(tmp_path: Path, mo
     preview.close()
 
     win.close()
+
+
+def test_remember_window_title_and_auto_rebind_across_pid_change(tmp_path: Path) -> None:
+    """Remember bound window title and auto-select on refresh even when PID/HWND change."""
+    from win_input_sim.core.models import WindowInfo
+
+    app = _get_qapp()
+    cfg_path = tmp_path / "remember_cfg.json"
+
+    # Session 1: bind "无标题 - 记事本" via workflow bar combo (PID 4120, HWND 0x00100100)
+    win1 = MainWindow(dry_run=True, config_path=cfg_path)
+    win1.scheme_refresh_win_btn.click()
+    app.processEvents()
+
+    notepad_idx = next(
+        i
+        for i in range(win1.scheme_window_combo.count())
+        if "无标题 - 记事本" in win1.scheme_window_combo.itemText(i)
+    )
+    win1._on_scheme_window_activated(notepad_idx)
+    app.processEvents()
+
+    saved = load_app_config(cfg_path)
+    assert saved.default_target is not None
+    assert saved.default_target.hwnd == 0x00100100
+    assert saved.default_target.title_contains == "无标题 - 记事本"
+    assert saved.default_target.pid is None
+    win1.close()
+
+    # Session 2: target restarted with a brand-new PID (98765) and new HWND (0x00AA0001)
+    win2 = MainWindow(dry_run=True, config_path=cfg_path)
+    new_notepad = WindowInfo(
+        hwnd=0x00AA0001,
+        title="无标题 - 记事本",
+        class_name="Notepad",
+        pid=98765,
+        process_name="notepad.exe",
+    )
+    other_win = WindowInfo(
+        hwnd=0x00BB0002,
+        title="目标测试窗口 - DemoApp",
+        class_name="DemoAppMainWnd",
+        pid=54321,
+        process_name="demo_app.exe",
+    )
+    win2.settings_panel.backend._windows = [other_win, new_notepad]
+
+    win2.scheme_refresh_win_btn.click()
+    app.processEvents()
+
+    assert win2.workflow.default_target is not None
+    assert win2.workflow.default_target.hwnd == 0x00AA0001
+    assert win2.workflow.default_target.title_contains == "无标题 - 记事本"
+    assert "98765" in win2.scheme_window_combo.currentText()
+    assert "0x00AA0001" in win2.scheme_window_combo.currentText()
+    assert "98765" in win2.settings_panel.window_combo.currentText()
+    assert "已按窗口名称自动重绑" in win2.log_console.toPlainText()
+
+    reloaded = load_app_config(cfg_path)
+    assert reloaded.default_target is not None
+    assert reloaded.default_target.hwnd == 0x00AA0001
+    assert reloaded.default_target.title_contains == "无标题 - 记事本"
+    win2.close()
+
+
+def test_multi_window_slots_auto_rebind_by_title_with_different_pids(tmp_path: Path) -> None:
+    """Multiple slots (including duplicate window titles) rebind cleanly to new PIDs/HWNDs."""
+    from win_input_sim.core.models import WindowInfo
+
+    app = _get_qapp()
+    win = MainWindow(dry_run=True, config_path=tmp_path / "multi_rebind.json")
+    win.settings_panel.backend._windows = [
+        WindowInfo(hwnd=0x1001, title="游戏客户端", pid=1001),
+        WindowInfo(hwnd=0x1002, title="游戏客户端", pid=1002),
+    ]
+    win.scheme_refresh_win_btn.click()
+    app.processEvents()
+
+    # Bind slot 0 -> first instance, slot 1 -> second instance
+    win._on_scheme_window_activated(1)
+    slot2 = win.add_workflow_slot()
+    win._on_scheme_window_activated(2)
+    app.processEvents()
+    assert win.workflow_slots[0].workflow.default_target.hwnd == 0x1001
+    assert slot2.workflow.default_target.hwnd == 0x1002
+
+    # Both instances restart with new PIDs and HWNDs
+    win.settings_panel.backend._windows = [
+        WindowInfo(hwnd=0x2001, title="游戏客户端", pid=2001),
+        WindowInfo(hwnd=0x2002, title="游戏客户端", pid=2002),
+    ]
+    win.scheme_refresh_win_btn.click()
+    app.processEvents()
+
+    hwnds = {
+        win.workflow_slots[0].workflow.default_target.hwnd,
+        win.workflow_slots[1].workflow.default_target.hwnd,
+    }
+    assert hwnds == {0x2001, 0x2002}
+    win.close()

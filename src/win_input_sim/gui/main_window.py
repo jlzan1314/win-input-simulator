@@ -64,7 +64,11 @@ from win_input_sim.gui.widgets.recorder_bar import (
     RecordingPreviewDialog,
 )
 from win_input_sim.gui.widgets.schedule_panel import SchedulePanel
-from win_input_sim.gui.widgets.settings_panel import SettingsPanel
+from win_input_sim.gui.widgets.settings_panel import (
+    SettingsPanel,
+    build_remembered_target,
+    match_window_target,
+)
 from win_input_sim.gui.widgets.step_editor import StepEditorWidget
 from win_input_sim.gui.widgets.window_picker import WindowPickerDialog
 from win_input_sim.gui.workers import WorkflowRunWorker
@@ -553,14 +557,22 @@ class MainWindow(QMainWindow):
             workflow=workflow,
             file_path=file_path,
         )
-        # Match existing window list if loaded workflow already has an HWND
-        if workflow.default_target is not None and workflow.default_target.hwnd is not None:
-            matched = next(
-                (w for w in self._available_windows if w.hwnd == workflow.default_target.hwnd),
-                None,
+        # Match existing window list if loaded workflow has a target (HWND or remembered title)
+        if workflow.default_target is not None and not workflow.default_target.is_empty():
+            claimed = {
+                s.workflow.default_target.hwnd
+                for s in self._slots
+                if s.workflow.default_target is not None
+                and s.workflow.default_target.hwnd is not None
+            }
+            matched, rebound = match_window_target(
+                workflow.default_target, self._available_windows, exclude_hwnds=claimed
             )
             if matched is not None:
+                workflow.default_target = build_remembered_target(matched)
                 slot.target_display = format_window_info(matched)
+                if rebound:
+                    self.log(f"[{workflow.name}] 已按窗口名称自动重绑：{slot.target_display}")
         self._slots.append(slot)
         new_idx = len(self._slots) - 1
         self._refresh_scheme_tabs()
@@ -737,14 +749,59 @@ class MainWindow(QMainWindow):
 
     def _on_windows_refreshed(self, windows: list[WindowInfo]) -> None:
         self._available_windows = list(windows)
+        self.config = self.settings_panel.config
+        self._last_settings_target = (
+            self.config.default_target.model_copy(deep=True)
+            if self.config.default_target is not None
+            else None
+        )
+
+        claimed_hwnds: set[int] = set()
+        pending_slots: list[WorkflowSlot] = []
+
+        # Pass 1: keep exact live HWND bindings and backfill remembered title if missing
         for slot in self._slots:
             t = slot.workflow.default_target
-            if t is not None and t.hwnd is not None:
-                matched = next((w for w in self._available_windows if w.hwnd == t.hwnd), None)
-                if matched is not None:
-                    slot.target_display = format_window_info(matched)
+            if t is None or t.is_empty():
+                continue
+            if t.hwnd is not None:
+                exact = next((w for w in self._available_windows if w.hwnd == t.hwnd), None)
+                if exact is not None:
+                    claimed_hwnds.add(exact.hwnd)
+                    slot.workflow.default_target = build_remembered_target(exact)
+                    slot.target_display = format_window_info(exact)
+                    continue
+            pending_slots.append(slot)
+
+        # Pass 2: rebind slots whose old HWND/PID disappeared by matching remembered window title
+        for slot in pending_slots:
+            matched, rebound = match_window_target(
+                slot.workflow.default_target,
+                self._available_windows,
+                exclude_hwnds=claimed_hwnds,
+            )
+            if matched is not None:
+                claimed_hwnds.add(matched.hwnd)
+                slot.workflow.default_target = build_remembered_target(matched)
+                slot.target_display = format_window_info(matched)
+                if rebound:
+                    self.log(
+                        f"{self._slot_log_prefix(slot)}已按窗口名称自动重绑：{slot.target_display}"
+                    )
+
         self._refresh_scheme_window_combo()
         self._refresh_scheme_tabs()
+
+    def _sync_primary_slot_target_to_config(self, win: WindowInfo | None) -> None:
+        if self._active_slot_idx != 0:
+            return
+        self.settings_panel.sync_bound_target_silently(win)
+        self.config = self.settings_panel.config
+        self._last_settings_target = (
+            self.config.default_target.model_copy(deep=True)
+            if self.config.default_target is not None
+            else None
+        )
 
     def _on_scheme_window_activated(self, index: int) -> None:
         if self._syncing_scheme_ui:
@@ -752,14 +809,16 @@ class MainWindow(QMainWindow):
         data = self.scheme_window_combo.itemData(index)
         slot = self._active_slot
         if isinstance(data, WindowInfo):
-            slot.workflow.default_target = WindowTarget(hwnd=int(data.hwnd))
+            slot.workflow.default_target = build_remembered_target(data)
             slot.target_display = format_window_info(data)
+            self._sync_primary_slot_target_to_config(data)
             self.log(f"{self._slot_log_prefix(slot)}已绑定目标窗口：{slot.target_display}")
         elif isinstance(data, WindowTarget):
             slot.workflow.default_target = data.model_copy(deep=True)
         else:
             slot.workflow.default_target = None
             slot.target_display = ""
+            self._sync_primary_slot_target_to_config(None)
             self.log(f"{self._slot_log_prefix(slot)}已清除目标窗口（切换为全局模式）")
         self._refresh_scheme_window_combo()
         self._refresh_scheme_tabs()
@@ -768,6 +827,7 @@ class MainWindow(QMainWindow):
         slot = self._active_slot
         slot.workflow.default_target = None
         slot.target_display = ""
+        self._sync_primary_slot_target_to_config(None)
         self._refresh_scheme_window_combo()
         self._refresh_scheme_tabs()
         self.log(f"{self._slot_log_prefix(slot)}已清除目标窗口")
@@ -1079,6 +1139,21 @@ class MainWindow(QMainWindow):
                 loaded.default_target = slot.workflow.default_target.model_copy(deep=True)
             else:
                 slot.target_display = ""
+                if (
+                    loaded.default_target is not None
+                    and not loaded.default_target.is_empty()
+                    and self._available_windows
+                ):
+                    matched, rebound = match_window_target(
+                        loaded.default_target, self._available_windows
+                    )
+                    if matched is not None:
+                        loaded.default_target = build_remembered_target(matched)
+                        slot.target_display = format_window_info(matched)
+                        if rebound:
+                            self.log(
+                                f"{self._slot_log_prefix(slot)}已按窗口名称自动重绑：{slot.target_display}"
+                            )
             slot.workflow = loaded
             slot.file_path = Path(path)
             slot.selected_row = 0
